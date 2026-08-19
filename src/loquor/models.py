@@ -14,6 +14,16 @@ class Session:
     created_at: str
     config_snapshot: str | None
     text_id: int | None = None
+    prompt_id: int | None = None
+
+
+@dataclass(frozen=True)
+class PromptItem:
+    id: int
+    title: str
+    body: str
+    difficulty: str | None
+    created_at: str
 
 
 @dataclass(frozen=True)

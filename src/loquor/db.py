@@ -3,7 +3,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from loquor.modea.pipeline import ReadingWord
-from loquor.models import Interval, Mode, Recording, Session, TextItem
+from loquor.modeb.pipeline import SpokenWord
+from loquor.models import Interval, Mode, PromptItem, Recording, Session, TextItem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -13,7 +14,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at TEXT NOT NULL,
     config_snapshot TEXT,
     text_id INTEGER REFERENCES texts(id),
-    CHECK (text_id IS NULL OR mode = 'read_aloud')
+    prompt_id INTEGER REFERENCES prompts(id),
+    CHECK (text_id IS NULL OR mode = 'read_aloud'),
+    CHECK (prompt_id IS NULL OR mode = 'spontaneous')
 );
 
 CREATE TABLE IF NOT EXISTS recordings (
@@ -62,6 +65,26 @@ CREATE TABLE IF NOT EXISTS texts (
     difficulty TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS prompts (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    difficulty TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS transcript_words (
+    id INTEGER PRIMARY KEY,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id),
+    position INTEGER NOT NULL,
+    word TEXT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    syllables INTEGER NOT NULL,
+    syllable_method TEXT NOT NULL CHECK (syllable_method IN ('cmudict', 'rule', 'none'))
+);
+CREATE INDEX IF NOT EXISTS idx_transcript_words_recording ON transcript_words(recording_id);
 """
 
 
@@ -84,17 +107,19 @@ def create_session(
     pause_threshold_ms: int,
     config_snapshot: str | None = None,
     text_id: int | None = None,
+    prompt_id: int | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO sessions (mode, pause_threshold_ms, created_at, config_snapshot, text_id)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (mode, pause_threshold_ms, _now(), config_snapshot, text_id),
+        "INSERT INTO sessions"
+        " (mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (mode, pause_threshold_ms, _now(), config_snapshot, text_id, prompt_id),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
 
 
-_SESSION_COLS = "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id"
+_SESSION_COLS = "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id"
 
 
 def get_session(conn: sqlite3.Connection, session_id: int) -> Session | None:
@@ -154,6 +179,62 @@ def list_texts(conn: sqlite3.Connection) -> list[TextItem]:
 def delete_text(conn: sqlite3.Connection, text_id: int) -> bool:
     cur = conn.execute("DELETE FROM texts WHERE id = ?", (text_id,))
     return cur.rowcount > 0
+
+
+def create_prompt(
+    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO prompts (title, body, difficulty, created_at) VALUES (?, ?, ?, ?)",
+        (title, body, difficulty, _now()),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def get_prompt(conn: sqlite3.Connection, prompt_id: int) -> PromptItem | None:
+    row = conn.execute(
+        "SELECT id, title, body, difficulty, created_at FROM prompts WHERE id = ?", (prompt_id,)
+    ).fetchone()
+    return PromptItem(*row) if row else None
+
+
+def list_prompts(conn: sqlite3.Connection) -> list[PromptItem]:
+    rows = conn.execute(
+        "SELECT id, title, body, difficulty, created_at FROM prompts ORDER BY id"
+    ).fetchall()
+    return [PromptItem(*row) for row in rows]
+
+
+def delete_prompt(conn: sqlite3.Connection, prompt_id: int) -> bool:
+    cur = conn.execute("DELETE FROM prompts WHERE id = ?", (prompt_id,))
+    return cur.rowcount > 0
+
+
+def replace_transcript_words(
+    conn: sqlite3.Connection, recording_id: int, rows: list[SpokenWord]
+) -> None:
+    with conn:
+        conn.execute("DELETE FROM transcript_words WHERE recording_id = ?", (recording_id,))
+        conn.executemany(
+            "INSERT INTO transcript_words"
+            " (recording_id, position, word, start_ms, end_ms, syllables, syllable_method)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (recording_id, r.position, r.text, r.start_ms, r.end_ms, r.syllables,
+                 r.syllable_method)
+                for r in rows
+            ],
+        )
+
+
+def get_transcript_words(conn: sqlite3.Connection, recording_id: int) -> list[SpokenWord]:
+    rows = conn.execute(
+        "SELECT position, word, start_ms, end_ms, syllables, syllable_method"
+        " FROM transcript_words WHERE recording_id = ? ORDER BY position",
+        (recording_id,),
+    ).fetchall()
+    return [SpokenWord(*row) for row in rows]
 
 
 def replace_intervals(

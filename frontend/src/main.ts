@@ -1,8 +1,12 @@
 import {
+  createPrompt,
   createSessionWithText,
+  createSpontaneousSession,
   createText,
   getAnalysis,
   getReading,
+  getSpeaking,
+  listPrompts,
   listSessions,
   listTexts,
   uploadRecording,
@@ -12,6 +16,7 @@ import {
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
 import { renderReading } from "./reading";
+import { renderSpeaking } from "./speaking";
 
 const recordBtn = document.querySelector<HTMLButtonElement>("#record")!;
 const modeSelect = document.querySelector<HTMLSelectElement>("#mode")!;
@@ -22,9 +27,47 @@ const resultEl = document.querySelector<HTMLDivElement>("#result")!;
 const analysisEl = document.querySelector<HTMLDivElement>("#analysis")!;
 const sessionsBody = document.querySelector<HTMLTableSectionElement>("#sessions tbody")!;
 const textForm = document.querySelector<HTMLFormElement>("#text-form")!;
+const promptSelect = document.querySelector<HTMLSelectElement>("#prompt-select")!;
+const promptForm = document.querySelector<HTMLFormElement>("#prompt-form")!;
+const prepInput = document.querySelector<HTMLInputElement>("#prep-seconds")!;
+const recordInput = document.querySelector<HTMLInputElement>("#record-seconds")!;
+const timerConfig = document.querySelector<HTMLSpanElement>("#timer-config")!;
 
 let mic: MicCapture | null = null;
 const recorder = new PcmRecorder();
+let phase: "idle" | "prep" | "recording" = "idle";
+let countdownTimer: number | null = null;
+
+function clearCountdown(): void {
+  if (countdownTimer !== null) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function secondsFrom(input: HTMLInputElement, fallback: number): number {
+  const v = Number(input.value);
+  return Number.isFinite(v) && input.value !== "" ? Math.max(0, v) : fallback;
+}
+
+function countdown(seconds: number, label: string, done: () => void): void {
+  clearCountdown();
+  if (seconds <= 0) {
+    done();
+    return;
+  }
+  let remaining = seconds;
+  setStatus(`${label}: ${remaining} s`);
+  countdownTimer = window.setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearCountdown();
+      done();
+    } else {
+      setStatus(`${label}: ${remaining} s`);
+    }
+  }, 1000);
+}
 
 function setStatus(html: string): void {
   statusEl.innerHTML = html;
@@ -42,19 +85,34 @@ async function refreshTexts(): Promise<void> {
   updateModeUi();
 }
 
+async function refreshPrompts(): Promise<void> {
+  const prompts = await listPrompts();
+  promptSelect.replaceChildren(new Option("(no prompt)", ""));
+  for (const p of prompts) {
+    const opt = new Option(p.title, String(p.id));
+    opt.dataset.body = p.body;
+    promptSelect.add(opt);
+  }
+  updateModeUi();
+}
+
 function updateModeUi(): void {
   const isReading = currentMode() === "read_aloud";
   textSelect.hidden = !isReading;
-  const opt = textSelect.selectedOptions[0];
-  if (isReading && opt) {
-    void listTexts().then((texts) => {
-      const t = texts.find((x) => x.id === Number(opt.value));
-      referenceEl.textContent = t ? t.body : "";
-      referenceEl.hidden = !t;
-    });
-  } else {
-    referenceEl.hidden = true;
+  promptSelect.hidden = isReading;
+  timerConfig.hidden = isReading;
+  if (isReading) {
+    const opt = textSelect.selectedOptions[0];
+    if (opt) {
+      void listTexts().then((texts) => {
+        const t = texts.find((x) => x.id === Number(opt.value));
+        referenceEl.textContent = t ? t.body : "";
+        referenceEl.hidden = !t;
+      });
+      return;
+    }
   }
+  referenceEl.hidden = true;
 }
 
 async function refreshSessions(): Promise<void> {
@@ -97,27 +155,55 @@ function renderAnalysis(a: AnalysisResult): void {
     <div class="hist">${bars}</div>`;
 }
 
-async function startRecording(): Promise<void> {
+async function startCapture(): Promise<void> {
   mic = await openMic();
   await recorder.start(mic.stream);
+  phase = "recording";
   recordBtn.textContent = "Stop";
   recordBtn.classList.add("recording");
-  setStatus("Recording…");
+}
+
+function beginModeB(): void {
+  // TOEFL-like flow: show the prompt, prep countdown, then record against the clock.
+  phase = "prep";
+  recordBtn.textContent = "Cancel";
+  const prompt = promptSelect.selectedOptions[0];
+  if (prompt && prompt.value) {
+    referenceEl.textContent = prompt.dataset.body ?? "";
+    referenceEl.hidden = false;
+  }
+  countdown(secondsFrom(prepInput, 15), "Prep", () => {
+    startCapture()
+      .then(() => {
+        countdown(secondsFrom(recordInput, 45), "Recording", () => {
+          void stopRecording().catch((err: unknown) =>
+            setStatus(`<span class="warn">${String(err)}</span>`),
+          );
+        });
+      })
+      .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+  });
 }
 
 async function stopRecording(): Promise<void> {
   if (!mic) return;
+  clearCountdown();
   const wav = await recorder.stop();
   const settings = mic.settings;
   closeMic(mic);
   mic = null;
+  phase = "idle";
   recordBtn.textContent = "Record";
   recordBtn.classList.remove("recording");
 
   const mode = currentMode();
   const textId = mode === "read_aloud" ? Number(textSelect.value) : null;
+  const promptId = mode === "spontaneous" ? Number(promptSelect.value) || null : null;
   setStatus("Uploading & analysing…");
-  const session = await createSessionWithText(mode, textId || null);
+  const session =
+    mode === "read_aloud"
+      ? await createSessionWithText(mode, textId || null)
+      : await createSpontaneousSession(promptId);
   const result = await uploadRecording(session.id, wav, settings);
 
   const v = result.capture_verification;
@@ -133,13 +219,42 @@ async function stopRecording(): Promise<void> {
   resultEl.innerHTML = "";
   if (mode === "read_aloud" && textId) {
     renderReading(resultEl, await getReading(result.id), analysis);
+  } else if (mode === "spontaneous") {
+    renderSpeaking(resultEl, await getSpeaking(result.id));
   }
   await refreshSessions();
 }
 
+function cancelModeB(): void {
+  clearCountdown();
+  if (mic) {
+    closeMic(mic);
+    mic = null;
+  }
+  phase = "idle";
+  recordBtn.textContent = "Record";
+  recordBtn.classList.remove("recording");
+  setStatus("Cancelled.");
+}
+
 recordBtn.addEventListener("click", () => {
-  const action = mic ? stopRecording() : startRecording();
-  action.catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+  if (phase === "prep") {
+    cancelModeB();
+    return;
+  }
+  if (phase === "recording") {
+    stopRecording().catch((err: unknown) =>
+      setStatus(`<span class="warn">${String(err)}</span>`),
+    );
+    return;
+  }
+  if (currentMode() === "spontaneous") {
+    beginModeB();
+  } else {
+    startCapture()
+      .then(() => setStatus("Recording…"))
+      .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+  }
 });
 modeSelect.addEventListener("change", updateModeUi);
 textSelect.addEventListener("change", updateModeUi);
@@ -159,5 +274,21 @@ textForm.addEventListener("submit", (e) => {
     .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
 });
 
+promptForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = new FormData(promptForm);
+  createPrompt(
+    String(data.get("title") ?? ""),
+    String(data.get("body") ?? ""),
+    String(data.get("difficulty") ?? "") || null,
+  )
+    .then(() => {
+      promptForm.reset();
+      return refreshPrompts();
+    })
+    .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+});
+
 refreshTexts().catch(() => undefined);
+refreshPrompts().catch(() => undefined);
 refreshSessions().catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));

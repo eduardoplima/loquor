@@ -16,9 +16,21 @@ from loquor.audio.capture import verify_capture_settings
 from loquor.audio.normalize import normalize_to_analysis_wav
 from loquor.audio.syllable_nuclei import detect_syllable_nuclei
 from loquor.audio.vad import detect_intervals
-from loquor.metrics.acoustic import acoustic_articulation_rate, pause_stats, phonation_time_ratio
+from loquor.metrics.acoustic import (
+    acoustic_articulation_rate,
+    pause_stats,
+    pauses,
+    phonation_time_ratio,
+)
+from loquor.metrics.fluency import (
+    TimedWord,
+    mean_length_of_run,
+    speech_rate,
+    text_articulation_rate,
+)
 from loquor.modea.align import ReferenceAligner
 from loquor.modea.pipeline import analyze_reading, reading_accuracy
+from loquor.modeb.pipeline import analyze_speaking
 from loquor.models import Mode
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
@@ -30,11 +42,14 @@ class SessionCreate(BaseModel):
     mode: Mode
     pause_threshold_ms: int = DEFAULT_PAUSE_THRESHOLD_MS
     text_id: int | None = None
+    prompt_id: int | None = None
 
     @model_validator(mode="after")
-    def _text_only_for_read_aloud(self) -> "SessionCreate":
+    def _library_item_matches_mode(self) -> "SessionCreate":
         if self.text_id is not None and self.mode != "read_aloud":
             raise ValueError("text_id is only valid for read_aloud sessions")
+        if self.prompt_id is not None and self.mode != "spontaneous":
+            raise ValueError("prompt_id is only valid for spontaneous sessions")
         return self
 
 
@@ -101,8 +116,14 @@ def create_app(
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:
         if body.text_id is not None and db.get_text(conn, body.text_id) is None:
             raise HTTPException(status_code=404, detail="text not found")
+        if body.prompt_id is not None and db.get_prompt(conn, body.prompt_id) is None:
+            raise HTTPException(status_code=404, detail="prompt not found")
         session_id = db.create_session(
-            conn, body.mode, body.pause_threshold_ms, text_id=body.text_id
+            conn,
+            body.mode,
+            body.pause_threshold_ms,
+            text_id=body.text_id,
+            prompt_id=body.prompt_id,
         )
         return {"id": session_id, "mode": body.mode}
 
@@ -138,6 +159,20 @@ def create_app(
     def delete_text(text_id: int, conn: Conn) -> None:
         if not db.delete_text(conn, text_id):
             raise HTTPException(status_code=404, detail="text not found")
+
+    @app.post("/api/prompts", status_code=201)
+    def create_prompt(body: TextCreate, conn: Conn) -> dict[str, object]:
+        prompt_id = db.create_prompt(conn, body.title, body.body, body.difficulty)
+        return {"id": prompt_id}
+
+    @app.get("/api/prompts")
+    def list_prompts(conn: Conn) -> list[dict[str, object]]:
+        return [p.__dict__ for p in db.list_prompts(conn)]
+
+    @app.delete("/api/prompts/{prompt_id}", status_code=204)
+    def delete_prompt(prompt_id: int, conn: Conn) -> None:
+        if not db.delete_prompt(conn, prompt_id):
+            raise HTTPException(status_code=404, detail="prompt not found")
 
     @app.post("/api/sessions/{session_id}/recordings", status_code=201)
     def upload_recording(
@@ -180,6 +215,9 @@ def create_app(
             assert text is not None
             rows = analyze_reading(norm.path, text.body, get_transcriber(), get_aligner())
             db.replace_reading_words(conn, recording_id, rows)
+        elif session.mode == "spontaneous":
+            spoken = analyze_speaking(norm.path, get_transcriber(), get_aligner())
+            db.replace_transcript_words(conn, recording_id, spoken)
 
         return {
             "id": recording_id,
@@ -220,6 +258,49 @@ def create_app(
                 "hesitation_ms": stats.total_ms,
                 "articulation_rate_acoustic": acoustic_articulation_rate(len(nuclei), intervals),
             },
+        }
+
+    @app.get("/api/recordings/{recording_id}/speaking")
+    def recording_speaking(recording_id: int, conn: Conn) -> dict[str, object]:
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        session = db.get_session(conn, recording.session_id)
+        assert session is not None
+        if session.mode != "spontaneous":
+            raise HTTPException(
+                status_code=409,
+                detail="utterance-fluency analysis exists only for spontaneous sessions",
+            )
+        prompt = (
+            db.get_prompt(conn, session.prompt_id) if session.prompt_id is not None else None
+        )
+        words = db.get_transcript_words(conn, recording_id)
+        intervals = db.get_intervals(conn, recording_id)
+        nuclei = db.get_nuclei(conn, recording_id)
+        threshold = session.pause_threshold_ms
+        stats = pause_stats(intervals, threshold, recording.duration_ms)
+        pause_list = pauses(intervals, threshold)
+        timed = [TimedWord(w.text, w.start_ms, w.end_ms, w.syllables) for w in words]
+        total_syllables = sum(w.syllables for w in words)
+        rule_words = sum(1 for w in words if w.syllable_method == "rule")
+        return {
+            "recording_id": recording_id,
+            "prompt": {"title": prompt.title, "body": prompt.body} if prompt else None,
+            "transcript": " ".join(w.text for w in words),
+            "words": [asdict(w) for w in words],
+            "metrics": {
+                "speech_rate": speech_rate(total_syllables, recording.duration_ms),
+                "articulation_rate_text": text_articulation_rate(total_syllables, intervals),
+                "articulation_rate_acoustic": acoustic_articulation_rate(len(nuclei), intervals),
+                "phonation_time_ratio": phonation_time_ratio(intervals, recording.duration_ms),
+                "mean_length_of_run": mean_length_of_run(timed, pause_list),
+            },
+            "syllable_fallback_rate": rule_words / len(words) if words else 0.0,
+            "pause_stats": asdict(stats),
+            "intervals": [asdict(i) for i in intervals],
+            "threshold_ms": threshold,
+            "duration_ms": recording.duration_ms,
         }
 
     @app.get("/api/recordings/{recording_id}/analysis")

@@ -1,0 +1,28 @@
+"""Shared fake ASR/alignment engines so API tests never load real models."""
+
+from pathlib import Path
+
+from loquor.asr import TranscriptWord
+from loquor.modea.align import AlignmentSpan
+
+
+class FakeTranscriber:
+    def __init__(self, words: list[tuple[str, int, int]] | None = None) -> None:
+        default = [("hello", 100, 400), ("world", 500, 900)]
+        self.words = [TranscriptWord(t, s, e) for t, s, e in (words or default)]
+
+    def transcribe(self, wav_path: Path) -> list[TranscriptWord]:
+        return self.words
+
+
+class FakeAligner:
+    """Echoes each word's index into a deterministic span unless given explicit spans."""
+
+    def __init__(self, spans: list[tuple[int | None, int | None, float | None]] | None = None):
+        self.spans = [AlignmentSpan(s, e, c) for s, e, c in spans] if spans else None
+
+    def align(self, wav_path: Path, words: list[str]) -> list[AlignmentSpan]:
+        if self.spans is not None:
+            assert len(words) == len(self.spans)
+            return self.spans
+        return [AlignmentSpan(i * 100 + 5, i * 100 + 85, 0.9) for i in range(len(words))]

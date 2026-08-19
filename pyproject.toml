@@ -10,6 +10,8 @@ dependencies = [
     "silero-vad>=6.2.1",
     "praat-parselmouth>=0.4.7",
     "crisperwhisper[transformers]>=2.0.2",
+    "pronouncing>=0.3.0",
+    "syllables>=1.1.5",
 ]
 
 [dependency-groups]
@@ -48,5 +50,12 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["silero_vad.*", "parselmouth.*", "torchaudio.*", "crisperwhisper.*"]
+module = [
+    "silero_vad.*",
+    "parselmouth.*",
+    "torchaudio.*",
+    "crisperwhisper.*",
+    "pronouncing.*",
+    "syllables.*",
+]
 ignore_missing_imports = true

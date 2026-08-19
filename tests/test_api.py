@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 import pytest
+from fakes import FakeAligner, FakeTranscriber
 from fastapi.testclient import TestClient
 
 from loquor.app import create_app
@@ -22,7 +23,7 @@ GOOD_CAPTURE = {
 
 @pytest.fixture
 def client(tmp_path: Path):  # type: ignore[no-untyped-def]
-    app = create_app(data_dir=tmp_path)
+    app = create_app(data_dir=tmp_path, transcriber=FakeTranscriber(), aligner=FakeAligner())
     with TestClient(app) as c:
         yield c
 

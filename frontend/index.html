@@ -57,8 +57,37 @@
       .legend { font-size: 0.85rem; color: #555; }
       .summary-strip strong { font-variant-numeric: tabular-nums; }
 
+      /* Mode B timeline */
+      .timeline {
+        position: relative;
+        height: 2rem;
+        background: #eee;
+        border-radius: 4px;
+        overflow: hidden;
+        margin: 0.5rem 0;
+      }
+      .timeline span { position: absolute; top: 0; bottom: 0; }
+      .tl-speech { background: #7fb3d5; }
+      .tl-pause { background: #e67e22; }
+      .tl-gap { background: #d5d8dc; }
+      .tl-key {
+        display: inline-block;
+        width: 0.9rem;
+        height: 0.9rem;
+        vertical-align: -0.1rem;
+        border-radius: 2px;
+      }
+      .transcript {
+        background: #f8f6f0;
+        border: 1px solid #e0dcd0;
+        border-radius: 6px;
+        padding: 0.75rem 1rem;
+      }
+      #timer-config input { width: 3.2rem; }
+
       details { margin-top: 2rem; }
-      #text-form input, #text-form textarea {
+      #text-form input, #text-form textarea,
+      #prompt-form input, #prompt-form textarea {
         display: block;
         width: 100%;
         margin: 0.3rem 0;
@@ -78,12 +107,28 @@
         </select>
       </label>
       <select id="text-select"></select>
+      <select id="prompt-select" hidden></select>
       <button id="record">Record</button>
+      <span id="timer-config" hidden>
+        <label>prep <input id="prep-seconds" type="number" value="15" min="0" max="60" /> s</label>
+        <label>record <input id="record-seconds" type="number" value="45" min="5" max="300" /> s</label>
+      </span>
     </p>
     <div id="reference" hidden></div>
     <div id="status"></div>
     <div id="result"></div>
     <div id="analysis"></div>
+
+    <details>
+      <summary>Prompt library</summary>
+      <form id="prompt-form">
+        <input name="title" placeholder="Title" required />
+        <textarea name="body" placeholder="Question (self-written only, not ETS material)"
+                  rows="3" required></textarea>
+        <input name="difficulty" placeholder="Difficulty (optional)" />
+        <button type="submit">Add prompt</button>
+      </form>
+    </details>
 
     <details>
       <summary>Text library</summary>

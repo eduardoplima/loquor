@@ -7,6 +7,8 @@ test("record → upload → normalized recording stored with capture verificatio
   await page.goto("/");
 
   await page.selectOption("#mode", "spontaneous");
+  await page.fill("#prep-seconds", "0"); // skip the prep countdown in this smoke test
+  await page.fill("#record-seconds", "30");
   await page.click("#record");
   await expect(page.locator("#status")).toContainText("Recording");
   await page.waitForTimeout(2000);
@@ -55,4 +57,28 @@ test("mode A reading flow renders marked-up passage", async ({ page, request }) 
   await expect(page.locator("#result .passage")).toBeVisible({ timeout: 120000 });
   await expect(page.locator("#result .passage .w")).toHaveCount(4, { timeout: 5000 });
   await expect(page.locator("#result .summary-strip")).toContainText("accuracy");
+});
+
+test("mode B spontaneous flow: prep, timed recording, metrics and timeline", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(240000);
+  await request.post("/api/prompts", {
+    data: { title: "E2E Prompt", body: "Describe your favourite meal." },
+  });
+  await page.goto("/");
+  await page.selectOption("#mode", "spontaneous");
+  await page.fill("#prep-seconds", "1");
+  await page.fill("#record-seconds", "5");
+  await page.selectOption("#prompt-select", { label: "E2E Prompt" });
+
+  await page.click("#record");
+  await expect(page.locator("#reference")).toContainText("favourite meal");
+  await expect(page.locator("#status")).toContainText("Recording", { timeout: 10000 });
+  // auto-stops after the 5 s record window, then uploads and analyses
+  await expect(page.locator("#result .timeline")).toBeVisible({ timeout: 180000 });
+  await expect(page.locator("#result")).toContainText("Mean length of run");
+  await expect(page.locator("#result")).toContainText("Speech rate");
+  await expect(page.locator("#result h2")).toContainText("E2E Prompt");
 });

@@ -147,3 +147,61 @@ export async function getReading(recordingId: number): Promise<ReadingResult> {
 export function audioUrl(recordingId: number): string {
   return `/api/recordings/${recordingId}/audio`;
 }
+
+export interface SpokenWord {
+  position: number;
+  text: string;
+  start_ms: number | null;
+  end_ms: number | null;
+  syllables: number;
+  syllable_method: "cmudict" | "rule" | "none";
+}
+
+export interface SpeakingResult {
+  recording_id: number;
+  prompt: { title: string; body: string } | null;
+  transcript: string;
+  words: SpokenWord[];
+  metrics: {
+    speech_rate: number;
+    articulation_rate_text: number | null;
+    articulation_rate_acoustic: number | null;
+    phonation_time_ratio: number;
+    mean_length_of_run: number | null;
+  };
+  syllable_fallback_rate: number;
+  pause_stats: PauseStats;
+  intervals: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
+  threshold_ms: number;
+  duration_ms: number;
+}
+
+export async function listPrompts(): Promise<TextItem[]> {
+  return (await checkOk(await fetch("/api/prompts"))).json();
+}
+
+export async function createPrompt(
+  title: string,
+  body: string,
+  difficulty: string | null,
+): Promise<{ id: number }> {
+  const resp = await fetch("/api/prompts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, body, difficulty }),
+  });
+  return (await checkOk(resp)).json();
+}
+
+export async function createSpontaneousSession(promptId: number | null): Promise<{ id: number }> {
+  const resp = await fetch("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(promptId === null ? { mode: "spontaneous" } : { mode: "spontaneous", prompt_id: promptId }),
+  });
+  return (await checkOk(resp)).json();
+}
+
+export async function getSpeaking(recordingId: number): Promise<SpeakingResult> {
+  return (await checkOk(await fetch(`/api/recordings/${recordingId}/speaking`))).json();
+}

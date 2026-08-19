@@ -46,3 +46,38 @@ export async function uploadRecording(
   });
   return (await checkOk(resp)).json();
 }
+
+export interface HistogramBin {
+  lo_ms: number;
+  hi_ms: number | null;
+  count: number;
+}
+
+export interface PauseStats {
+  count: number;
+  total_ms: number;
+  mean_ms: number | null;
+  max_ms: number | null;
+  per_minute: number;
+  histogram: HistogramBin[];
+}
+
+export interface AnalysisResult {
+  recording_id: number;
+  mode: Mode;
+  threshold_ms: number;
+  duration_ms: number;
+  phonation_time_ratio: number;
+  syllable_nuclei_count: number;
+  articulation_rate_acoustic: number | null;
+  pause_stats: PauseStats;
+  intervals: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
+}
+
+export async function getAnalysis(
+  recordingId: number,
+  thresholdMs?: number,
+): Promise<AnalysisResult> {
+  const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
+  return (await checkOk(await fetch(`/api/recordings/${recordingId}/analysis${q}`))).json();
+}

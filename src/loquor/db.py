@@ -2,7 +2,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from loquor.models import Mode, Recording, Session
+from loquor.models import Interval, Mode, Recording, Session
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -21,6 +21,22 @@ CREATE TABLE IF NOT EXISTS recordings (
     duration_ms INTEGER NOT NULL,
     capture_meta TEXT
 );
+
+CREATE TABLE IF NOT EXISTS intervals (
+    id INTEGER PRIMARY KEY,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id),
+    kind TEXT NOT NULL CHECK (kind IN ('speech', 'silence')),
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_intervals_recording ON intervals(recording_id);
+
+CREATE TABLE IF NOT EXISTS syllable_nuclei (
+    id INTEGER PRIMARY KEY,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id),
+    time_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_nuclei_recording ON syllable_nuclei(recording_id);
 """
 
 
@@ -84,6 +100,42 @@ def create_recording(
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
+
+
+def replace_intervals(
+    conn: sqlite3.Connection, recording_id: int, intervals: list[Interval]
+) -> None:
+    with conn:
+        conn.execute("DELETE FROM intervals WHERE recording_id = ?", (recording_id,))
+        conn.executemany(
+            "INSERT INTO intervals (recording_id, kind, start_ms, end_ms) VALUES (?, ?, ?, ?)",
+            [(recording_id, i.kind, i.start_ms, i.end_ms) for i in intervals],
+        )
+
+
+def get_intervals(conn: sqlite3.Connection, recording_id: int) -> list[Interval]:
+    rows = conn.execute(
+        "SELECT kind, start_ms, end_ms FROM intervals WHERE recording_id = ? ORDER BY start_ms",
+        (recording_id,),
+    ).fetchall()
+    return [Interval(kind=k, start_ms=s, end_ms=e) for k, s, e in rows]
+
+
+def replace_nuclei(conn: sqlite3.Connection, recording_id: int, times_ms: list[int]) -> None:
+    with conn:
+        conn.execute("DELETE FROM syllable_nuclei WHERE recording_id = ?", (recording_id,))
+        conn.executemany(
+            "INSERT INTO syllable_nuclei (recording_id, time_ms) VALUES (?, ?)",
+            [(recording_id, t) for t in times_ms],
+        )
+
+
+def get_nuclei(conn: sqlite3.Connection, recording_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT time_ms FROM syllable_nuclei WHERE recording_id = ? ORDER BY time_ms",
+        (recording_id,),
+    ).fetchall()
+    return [t for (t,) in rows]
 
 
 def get_recording(conn: sqlite3.Connection, recording_id: int) -> Recording | None:

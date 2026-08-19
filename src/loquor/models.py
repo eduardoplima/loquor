@@ -15,6 +15,20 @@ class Session:
     config_snapshot: str | None
 
 
+IntervalKind = Literal["speech", "silence"]
+
+
+@dataclass(frozen=True)
+class Interval:
+    kind: IntervalKind
+    start_ms: int
+    end_ms: int
+
+    @property
+    def duration_ms(self) -> int:
+        return self.end_ms - self.start_ms
+
+
 @dataclass(frozen=True)
 class Recording:
     id: int

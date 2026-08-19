@@ -1,0 +1,16 @@
+{
+  "sample_rate": 16000,
+  "total_ms": 4176,
+  "edge_silence_ms": 300,
+  "gaps_ms": [
+    [
+      1298,
+      1898
+    ],
+    [
+      2792,
+      3192
+    ]
+  ],
+  "phrase_count": 3
+}

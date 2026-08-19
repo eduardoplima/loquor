@@ -101,3 +101,57 @@ def test_upload_to_missing_session_404s(client: TestClient) -> None:
         data={"capture_meta": json.dumps(GOOD_CAPTURE)},
     )
     assert resp.status_code == 404
+
+
+FIXTURE_WAV = Path(__file__).parent / "fixtures" / "speech_gaps.wav"
+
+
+def test_upload_runs_acoustic_analysis(client: TestClient) -> None:
+    session_id = client.post("/api/sessions", json={"mode": "spontaneous"}).json()["id"]
+    rec = client.post(
+        f"/api/sessions/{session_id}/recordings",
+        files={"audio": ("rec.wav", FIXTURE_WAV.read_bytes(), "audio/wav")},
+        data={"capture_meta": json.dumps(GOOD_CAPTURE)},
+    ).json()
+
+    resp = client.get(f"/api/recordings/{rec['id']}/analysis")
+    assert resp.status_code == 200
+    body = resp.json()
+    # fixture: 3 phrases separated by 600/400 ms gaps plus 300 ms edges
+    assert body["threshold_ms"] == 250  # session default
+    assert 0.3 < body["phonation_time_ratio"] < 0.8
+    assert body["pause_stats"]["count"] >= 2
+    assert body["pause_stats"]["histogram"]
+    assert body["intervals"][0]["kind"] == "silence"
+
+
+def test_analysis_threshold_is_query_time(client: TestClient) -> None:
+    session_id = client.post("/api/sessions", json={"mode": "spontaneous"}).json()["id"]
+    rec = client.post(
+        f"/api/sessions/{session_id}/recordings",
+        files={"audio": ("rec.wav", FIXTURE_WAV.read_bytes(), "audio/wav")},
+        data={"capture_meta": json.dumps(GOOD_CAPTURE)},
+    ).json()
+
+    at_250 = client.get(f"/api/recordings/{rec['id']}/analysis").json()
+    at_500 = client.get(f"/api/recordings/{rec['id']}/analysis?threshold_ms=500").json()
+    # the 400 ms gap disappears at a 500 ms threshold; no re-processing happened
+    assert at_500["pause_stats"]["count"] < at_250["pause_stats"]["count"]
+
+
+def test_analysis_404_for_unknown_recording(client: TestClient) -> None:
+    assert client.get("/api/recordings/999/analysis").status_code == 404
+
+
+def test_analysis_includes_acoustic_syllable_metrics(client: TestClient) -> None:
+    session_id = client.post("/api/sessions", json={"mode": "read_aloud"}).json()["id"]
+    rec = client.post(
+        f"/api/sessions/{session_id}/recordings",
+        files={"audio": ("rec.wav", FIXTURE_WAV.read_bytes(), "audio/wav")},
+        data={"capture_meta": json.dumps(GOOD_CAPTURE)},
+    ).json()
+
+    body = client.get(f"/api/recordings/{rec['id']}/analysis").json()
+    assert 7 <= body["syllable_nuclei_count"] <= 13
+    # articulation rate for normal speech: 2-8 nuclei per second of phonation
+    assert 2.0 < body["articulation_rate_acoustic"] < 8.0

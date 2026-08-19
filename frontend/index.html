@@ -40,6 +40,27 @@
         padding: 0.25rem 0.6rem;
         text-align: left;
       }
+      .histrow {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0.15rem 0;
+      }
+      .histlabel {
+        width: 7rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .histbar {
+        display: inline-block;
+        height: 0.9rem;
+        background: #3498db;
+        min-width: 1px;
+      }
+      .hist {
+        margin-top: 0.75rem;
+        max-width: 24rem;
+      }
     </style>
   </head>
   <body>
@@ -55,6 +76,7 @@
       <button id="record">Record</button>
     </p>
     <div id="status"></div>
+    <div id="analysis"></div>
     <h2>Sessions</h2>
     <table id="sessions">
       <thead>

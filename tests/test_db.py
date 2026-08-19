@@ -51,3 +51,33 @@ def test_null_mode_rejected_by_schema(db) -> None:  # type: ignore[no-untyped-de
 
 def test_connect_enables_foreign_keys(db) -> None:  # type: ignore[no-untyped-def]
     assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_intervals_round_trip(db) -> None:  # type: ignore[no-untyped-def]
+    from loquor.db import create_recording, get_intervals, replace_intervals
+    from loquor.models import Interval
+
+    session_id = create_session(db, mode="spontaneous", pause_threshold_ms=250)
+    rec_id = create_recording(db, session_id, "/tmp/x.wav", 16000, 4000, None)
+    intervals = [
+        Interval(kind="silence", start_ms=0, end_ms=300),
+        Interval(kind="speech", start_ms=300, end_ms=1500),
+        Interval(kind="silence", start_ms=1500, end_ms=4000),
+    ]
+    replace_intervals(db, rec_id, intervals)
+    assert get_intervals(db, rec_id) == intervals
+
+    # replace is idempotent, not additive: re-analysis must not duplicate rows
+    replace_intervals(db, rec_id, intervals)
+    assert get_intervals(db, rec_id) == intervals
+
+
+def test_syllable_nuclei_round_trip(db) -> None:  # type: ignore[no-untyped-def]
+    from loquor.db import create_recording, get_nuclei, replace_nuclei
+
+    session_id = create_session(db, mode="read_aloud", pause_threshold_ms=250)
+    rec_id = create_recording(db, session_id, "/tmp/x.wav", 16000, 4000, None)
+    replace_nuclei(db, rec_id, [380, 1277, 1501])
+    assert get_nuclei(db, rec_id) == [380, 1277, 1501]
+    replace_nuclei(db, rec_id, [380, 1277, 1501])
+    assert get_nuclei(db, rec_id) == [380, 1277, 1501]

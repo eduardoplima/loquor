@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +12,9 @@ from pydantic import BaseModel
 from loquor import db
 from loquor.audio.capture import verify_capture_settings
 from loquor.audio.normalize import normalize_to_analysis_wav
+from loquor.audio.syllable_nuclei import detect_syllable_nuclei
+from loquor.audio.vad import detect_intervals
+from loquor.metrics.acoustic import acoustic_articulation_rate, pause_stats, phonation_time_ratio
 from loquor.models import Mode
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
@@ -76,6 +80,9 @@ def create_app(data_dir: Path) -> FastAPI:
         raw_path.write_bytes(audio.file.read())
         norm = normalize_to_analysis_wav(raw_path, recordings_dir / f"{stem}.wav")
 
+        intervals = detect_intervals(norm.path)
+        nuclei = detect_syllable_nuclei(norm.path)
+
         recording_id = db.create_recording(
             conn,
             session_id=session_id,
@@ -86,11 +93,40 @@ def create_app(data_dir: Path) -> FastAPI:
                 {"settings": settings, "verification": verification.__dict__}
             ),
         )
+        db.replace_intervals(conn, recording_id, intervals)
+        db.replace_nuclei(conn, recording_id, nuclei)
         return {
             "id": recording_id,
             "wav_path": str(norm.path),
             "duration_ms": norm.duration_ms,
             "capture_verification": {"ok": verification.ok, "problems": verification.problems},
+        }
+
+    @app.get("/api/recordings/{recording_id}/analysis")
+    def recording_analysis(
+        recording_id: int, conn: Conn, threshold_ms: int | None = None
+    ) -> dict[str, object]:
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        session = db.get_session(conn, recording.session_id)
+        assert session is not None
+        if threshold_ms is None:
+            threshold_ms = session.pause_threshold_ms
+
+        intervals = db.get_intervals(conn, recording_id)
+        nuclei = db.get_nuclei(conn, recording_id)
+        stats = pause_stats(intervals, threshold_ms, recording.duration_ms)
+        return {
+            "syllable_nuclei_count": len(nuclei),
+            "articulation_rate_acoustic": acoustic_articulation_rate(len(nuclei), intervals),
+            "recording_id": recording_id,
+            "mode": session.mode,
+            "threshold_ms": threshold_ms,
+            "duration_ms": recording.duration_ms,
+            "phonation_time_ratio": phonation_time_ratio(intervals, recording.duration_ms),
+            "pause_stats": asdict(stats),
+            "intervals": [asdict(i) for i in intervals],
         }
 
     if FRONTEND_DIST.is_dir():

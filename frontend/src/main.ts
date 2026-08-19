@@ -1,4 +1,11 @@
-import { createSession, listSessions, uploadRecording, type Mode } from "./api";
+import {
+  createSession,
+  getAnalysis,
+  listSessions,
+  uploadRecording,
+  type AnalysisResult,
+  type Mode,
+} from "./api";
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
 
@@ -6,6 +13,7 @@ const recordBtn = document.querySelector<HTMLButtonElement>("#record")!;
 const modeSelect = document.querySelector<HTMLSelectElement>("#mode")!;
 const statusEl = document.querySelector<HTMLDivElement>("#status")!;
 const sessionsBody = document.querySelector<HTMLTableSectionElement>("#sessions tbody")!;
+const analysisEl = document.querySelector<HTMLDivElement>("#analysis")!;
 
 let mic: MicCapture | null = null;
 const recorder = new PcmRecorder();
@@ -23,6 +31,35 @@ async function refreshSessions(): Promise<void> {
         `<td>${s.created_at.slice(0, 19)}</td></tr>`,
     )
     .join("");
+}
+
+function renderAnalysis(a: AnalysisResult): void {
+  const fmt = (v: number | null, digits = 2) => (v === null ? "—" : v.toFixed(digits));
+  const maxCount = Math.max(1, ...a.pause_stats.histogram.map((b) => b.count));
+  const bars = a.pause_stats.histogram
+    .map((b) => {
+      const label = b.hi_ms === null ? `≥${b.lo_ms}` : `${b.lo_ms}–${b.hi_ms}`;
+      const w = (b.count / maxCount) * 100;
+      return (
+        `<div class="histrow"><span class="histlabel">${label} ms</span>` +
+        `<span class="histbar" style="width:${w}%"></span> ${b.count}</div>`
+      );
+    })
+    .join("");
+  analysisEl.innerHTML = `
+    <h2>Acoustic analysis <small>(pause threshold ${a.threshold_ms} ms)</small></h2>
+    <table>
+      <tr><td>Duration</td><td>${(a.duration_ms / 1000).toFixed(1)} s</td></tr>
+      <tr><td>Phonation time ratio</td><td>${fmt(a.phonation_time_ratio)}</td></tr>
+      <tr><td>Articulation rate (acoustic)</td>
+          <td>${fmt(a.articulation_rate_acoustic, 1)} syll/s
+              (${a.syllable_nuclei_count} nuclei)</td></tr>
+      <tr><td>Pauses</td><td>${a.pause_stats.count}
+          (${fmt(a.pause_stats.per_minute, 1)}/min)</td></tr>
+      <tr><td>Mean / max pause</td>
+          <td>${fmt(a.pause_stats.mean_ms, 0)} / ${fmt(a.pause_stats.max_ms, 0)} ms</td></tr>
+    </table>
+    <div class="hist">${bars}</div>`;
 }
 
 async function startRecording(): Promise<void> {
@@ -53,6 +90,7 @@ async function stopRecording(): Promise<void> {
   setStatus(
     `Recording ${result.id} stored (${(result.duration_ms / 1000).toFixed(1)} s).\n${verdict}`,
   );
+  renderAnalysis(await getAnalysis(result.id));
   await refreshSessions();
 }
 

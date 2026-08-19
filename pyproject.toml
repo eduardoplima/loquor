@@ -7,6 +7,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "python-multipart>=0.0.9",
+    "silero-vad>=6.2.1",
+    "praat-parselmouth>=0.4.7",
 ]
 
 [dependency-groups]
@@ -27,6 +29,10 @@ packages = ["src/loquor"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    # silero-vad loads its model via torch.jit; deprecation is theirs to fix
+    "ignore:`torch.jit.load` is deprecated:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 100
@@ -39,3 +45,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["silero_vad.*", "parselmouth.*"]
+ignore_missing_imports = true

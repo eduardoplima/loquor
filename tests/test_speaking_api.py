@@ -20,7 +20,11 @@ def client(tmp_path: Path):  # type: ignore[no-untyped-def]
         ("like", 500, 800),
         ("apples", 850, 1250),
         ("because", 1950, 2400),
-        ("um", 2450, 2600),
+        ("[UM]", 2450, 2600),
+        ("they", 2650, 2800),
+        ("are", 2810, 2950),
+        ("they", 2960, 3100),
+        ("are", 3110, 3250),
         ("tasty", 3300, 3700),
     ]
     app = create_app(
@@ -71,9 +75,9 @@ class TestSpeakingAnalysis:
         rec_id = _upload_spontaneous(client)
         body = client.get(f"/api/recordings/{rec_id}/speaking").json()
 
-        assert body["transcript"] == "I like apples because um tasty"
+        assert body["transcript"] == "I like apples because [UM] they are they are tasty"
         words = body["words"]
-        assert len(words) == 6
+        assert len(words) == 10
         assert all(w["syllables"] >= 1 for w in words)
         assert words[2]["syllable_method"] == "cmudict"
 
@@ -104,3 +108,25 @@ class TestSpeakingAnalysis:
         rec_id = _upload_spontaneous(client, prompt_id=pid)
         body = client.get(f"/api/recordings/{rec_id}/speaking").json()
         assert body["prompt"]["body"] == "Why apples?"
+
+
+class TestRepairMetrics:
+    def test_repair_section_with_confidence_flags(self, client: TestClient) -> None:
+        rec_id = _upload_spontaneous(client)
+        body = client.get(f"/api/recordings/{rec_id}/speaking").json()
+        r = body["repair"]
+
+        assert r["filled_pauses"]["count"] == 1
+        assert r["filled_pauses"]["per_minute"] > 0
+        assert r["filled_pauses"]["confidence"] in ("low", "medium")
+        assert "acoustic_candidates" in r["filled_pauses"]
+
+        assert r["repetitions"]["count"] == 1
+        assert r["repetitions"]["confidence"] == "medium"
+
+        assert r["false_starts"]["count"] == 0
+        assert r["false_starts"]["confidence"] == "low"
+
+        # every repair metric explains itself (trap #4)
+        for metric in r.values():
+            assert metric["caveat"]

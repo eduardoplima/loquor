@@ -169,6 +169,7 @@ export interface SpeakingResult {
     phonation_time_ratio: number;
     mean_length_of_run: number | null;
   };
+  repair: RepairSection;
   syllable_fallback_rate: number;
   pause_stats: PauseStats;
   intervals: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
@@ -204,4 +205,18 @@ export async function createSpontaneousSession(promptId: number | null): Promise
 
 export async function getSpeaking(recordingId: number): Promise<SpeakingResult> {
   return (await checkOk(await fetch(`/api/recordings/${recordingId}/speaking`))).json();
+}
+
+export interface RepairMetric {
+  count: number;
+  per_minute: number;
+  confidence: "low" | "medium";
+  caveat: string;
+  acoustic_candidates?: { count: number; total_ms: number };
+}
+
+export interface RepairSection {
+  filled_pauses: RepairMetric;
+  repetitions: RepairMetric;
+  false_starts: RepairMetric;
 }

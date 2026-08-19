@@ -82,3 +82,15 @@ test("mode B spontaneous flow: prep, timed recording, metrics and timeline", asy
   await expect(page.locator("#result")).toContainText("Speech rate");
   await expect(page.locator("#result h2")).toContainText("E2E Prompt");
 });
+
+test("repair metrics panel shows confidence badges", async ({ page }) => {
+  test.setTimeout(240000);
+  await page.goto("/");
+  await page.selectOption("#mode", "spontaneous");
+  await page.fill("#prep-seconds", "0");
+  await page.fill("#record-seconds", "4");
+  await page.click("#record");
+  await expect(page.locator("#result .timeline")).toBeVisible({ timeout: 180000 });
+  await expect(page.locator("#result")).toContainText("Filled pauses");
+  await expect(page.locator("#result .conf").first()).toBeVisible();
+});

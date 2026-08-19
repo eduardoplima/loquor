@@ -1,0 +1,6 @@
+{
+  "spoken": "I I like, um, apples because, uh, they are, they are tasty",
+  "expected_fillers": 2,
+  "expected_repetitions": 2,
+  "total_ms": 5194
+}

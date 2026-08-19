@@ -28,10 +28,16 @@ from loquor.metrics.fluency import (
     speech_rate,
     text_articulation_rate,
 )
+from loquor.metrics.repair import (
+    false_start_count,
+    filled_pause_indices,
+    repetition_count,
+    unaligned_phonation,
+)
 from loquor.modea.align import ReferenceAligner
 from loquor.modea.pipeline import analyze_reading, reading_accuracy
-from loquor.modeb.pipeline import analyze_speaking
-from loquor.models import Mode
+from loquor.modeb.pipeline import SpokenWord, analyze_speaking
+from loquor.models import Interval, Mode
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
 
@@ -72,6 +78,51 @@ def _conn(request: Request) -> sqlite3.Connection:
 
 
 Conn = Annotated[sqlite3.Connection, Depends(_conn)]
+
+
+ACOUSTIC_FILLER_MIN_MS = 150
+
+
+def _repair_metrics(
+    words: list["SpokenWord"], intervals: list["Interval"], duration_ms: int
+) -> dict[str, object]:
+    """Repair metrics with per-metric confidence flags (trap #4: never unqualified)."""
+    texts = [w.text for w in words]
+    minutes = duration_ms / 60_000
+    spans = [
+        (w.start_ms, w.end_ms) for w in words if w.start_ms is not None and w.end_ms is not None
+    ]
+    fillers = filled_pause_indices(texts)
+    acoustic = unaligned_phonation(intervals, spans, min_ms=ACOUSTIC_FILLER_MIN_MS)
+    return {
+        "filled_pauses": {
+            "count": len(fillers),
+            "per_minute": len(fillers) / minutes if minutes else 0.0,
+            "acoustic_candidates": {
+                "count": len(acoustic),
+                "total_ms": sum(i.duration_ms for i in acoustic),
+            },
+            # more unaligned phonation than recognised fillers → the ASR likely
+            # dropped some; downgrade confidence
+            "confidence": "low" if len(acoustic) > len(fillers) else "medium",
+            "caveat": "Counted from the verbatim transcript ([UM]/[UH]); cross-checked "
+            "against phonation with no aligned word.",
+        },
+        "repetitions": {
+            "count": repetition_count(texts),
+            "per_minute": repetition_count(texts) / minutes if minutes else 0.0,
+            "confidence": "medium",
+            "caveat": "Immediate word/phrase repeats in the verbatim transcript; the ASR "
+            "may still silently repair some stutters.",
+        },
+        "false_starts": {
+            "count": false_start_count(texts),
+            "per_minute": false_start_count(texts) / minutes if minutes else 0.0,
+            "confidence": "low",
+            "caveat": "Only cutoff-marked words are counted; constituent-level false "
+            "starts need syntactic analysis (M5+).",
+        },
+    }
 
 
 def _default_transcriber() -> Transcriber:
@@ -296,6 +347,7 @@ def create_app(
                 "phonation_time_ratio": phonation_time_ratio(intervals, recording.duration_ms),
                 "mean_length_of_run": mean_length_of_run(timed, pause_list),
             },
+            "repair": _repair_metrics(words, intervals, recording.duration_ms),
             "syllable_fallback_rate": rule_words / len(words) if words else 0.0,
             "pause_stats": asdict(stats),
             "intervals": [asdict(i) for i in intervals],

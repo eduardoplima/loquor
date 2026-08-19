@@ -1,4 +1,16 @@
-import { audioUrl, type SpeakingResult } from "./api";
+import { audioUrl, type RepairMetric, type SpeakingResult } from "./api";
+
+function repairRow(name: string, m: RepairMetric): string {
+  const badge = `<span class="conf conf-${m.confidence}" title="${m.caveat}">${m.confidence}</span>`;
+  const acoustic = m.acoustic_candidates
+    ? ` <small title="phonation with no aligned word — possible dropped fillers">
+        (+${m.acoustic_candidates.count} acoustic candidates,
+        ${m.acoustic_candidates.total_ms} ms)</small>`
+    : "";
+  return `<tr><td>${name}</td>
+    <td>${m.count} (${m.per_minute.toFixed(1)}/min)${acoustic}</td>
+    <td>${badge}</td></tr>`;
+}
 
 /** Pause timeline: full-width track, speech vs silence; pauses >= threshold flagged.
  *  Clause-boundary colouring arrives with M5; until then all pauses share one colour. */
@@ -47,6 +59,12 @@ export function renderSpeaking(container: HTMLElement, r: SpeakingResult): void 
       <tr><td>Mean length of run</td><td>${fmt(m.mean_length_of_run)} syllables</td></tr>
       <tr><td>Pauses</td><td>${r.pause_stats.count}
           (${fmt(r.pause_stats.per_minute, 1)}/min, mean ${fmt(r.pause_stats.mean_ms, 0)} ms)</td></tr>
+    </table>
+    <h3>Repair <small>(hover a confidence badge for its caveat)</small></h3>
+    <table>
+      ${repairRow("Filled pauses (um/uh)", r.repair.filled_pauses)}
+      ${repairRow("Repetitions", r.repair.repetitions)}
+      ${repairRow("False starts", r.repair.false_starts)}
     </table>`;
 
   const audio = new Audio(audioUrl(r.recording_id));

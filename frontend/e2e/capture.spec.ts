@@ -35,3 +35,24 @@ test("acoustic analysis panel renders after upload", async ({ page }) => {
   await expect(page.locator("#analysis")).toContainText("threshold 250 ms");
   await expect(page.locator("#analysis .histrow")).toHaveCount(4);
 });
+
+test("mode A reading flow renders marked-up passage", async ({ page, request }) => {
+  test.setTimeout(240000); // cold model load (CrisperWhisper + MMS_FA) happens server-side
+  await request.post("/api/texts", {
+    data: { title: "E2E Fox", body: "the quick brown fox" },
+  });
+  await page.goto("/");
+  await page.selectOption("#mode", "read_aloud");
+  await page.selectOption("#text-select", { label: "E2E Fox" });
+  await expect(page.locator("#reference")).toContainText("the quick brown fox");
+
+  await page.click("#record");
+  await page.waitForTimeout(1500);
+  await page.click("#record");
+
+  // Real ASR runs server-side; the fake-mic tone yields an arbitrary transcript, but
+  // the passage must render every reference word with a diff class either way.
+  await expect(page.locator("#result .passage")).toBeVisible({ timeout: 120000 });
+  await expect(page.locator("#result .passage .w")).toHaveCount(4, { timeout: 5000 });
+  await expect(page.locator("#result .summary-strip")).toContainText("accuracy");
+});

@@ -1,0 +1,10 @@
+{
+  "reference": "the quick brown fox jumps over the lazy dog",
+  "skipped": "brown",
+  "inserted": "very",
+  "hesitation_ms": [
+    1715,
+    2415
+  ],
+  "total_ms": 3794
+}

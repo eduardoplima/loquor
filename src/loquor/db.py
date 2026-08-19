@@ -2,7 +2,8 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from loquor.models import Interval, Mode, Recording, Session
+from loquor.modea.pipeline import ReadingWord
+from loquor.models import Interval, Mode, Recording, Session, TextItem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -10,7 +11,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     mode TEXT NOT NULL CHECK (mode IN ('read_aloud', 'spontaneous')),
     pause_threshold_ms INTEGER NOT NULL,
     created_at TEXT NOT NULL,
-    config_snapshot TEXT
+    config_snapshot TEXT,
+    text_id INTEGER REFERENCES texts(id),
+    CHECK (text_id IS NULL OR mode = 'read_aloud')
 );
 
 CREATE TABLE IF NOT EXISTS recordings (
@@ -37,6 +40,28 @@ CREATE TABLE IF NOT EXISTS syllable_nuclei (
     time_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nuclei_recording ON syllable_nuclei(recording_id);
+
+CREATE TABLE IF NOT EXISTS reading_words (
+    id INTEGER PRIMARY KEY,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id),
+    position INTEGER NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('match', 'substitute', 'skip', 'insert')),
+    ref_index INTEGER,
+    ref_word TEXT,
+    spoken_word TEXT,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    confidence REAL
+);
+CREATE INDEX IF NOT EXISTS idx_reading_words_recording ON reading_words(recording_id);
+
+CREATE TABLE IF NOT EXISTS texts (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    difficulty TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -58,30 +83,29 @@ def create_session(
     mode: Mode,
     pause_threshold_ms: int,
     config_snapshot: str | None = None,
+    text_id: int | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO sessions (mode, pause_threshold_ms, created_at, config_snapshot)"
-        " VALUES (?, ?, ?, ?)",
-        (mode, pause_threshold_ms, _now(), config_snapshot),
+        "INSERT INTO sessions (mode, pause_threshold_ms, created_at, config_snapshot, text_id)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (mode, pause_threshold_ms, _now(), config_snapshot, text_id),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
 
 
+_SESSION_COLS = "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id"
+
+
 def get_session(conn: sqlite3.Connection, session_id: int) -> Session | None:
     row = conn.execute(
-        "SELECT id, mode, pause_threshold_ms, created_at, config_snapshot"
-        " FROM sessions WHERE id = ?",
-        (session_id,),
+        f"SELECT {_SESSION_COLS} FROM sessions WHERE id = ?", (session_id,)
     ).fetchone()
     return Session(*row) if row else None
 
 
 def list_sessions(conn: sqlite3.Connection) -> list[Session]:
-    rows = conn.execute(
-        "SELECT id, mode, pause_threshold_ms, created_at, config_snapshot"
-        " FROM sessions ORDER BY id"
-    ).fetchall()
+    rows = conn.execute(f"SELECT {_SESSION_COLS} FROM sessions ORDER BY id").fetchall()
     return [Session(*row) for row in rows]
 
 
@@ -100,6 +124,36 @@ def create_recording(
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
+
+
+def create_text(
+    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO texts (title, body, difficulty, created_at) VALUES (?, ?, ?, ?)",
+        (title, body, difficulty, _now()),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def get_text(conn: sqlite3.Connection, text_id: int) -> TextItem | None:
+    row = conn.execute(
+        "SELECT id, title, body, difficulty, created_at FROM texts WHERE id = ?", (text_id,)
+    ).fetchone()
+    return TextItem(*row) if row else None
+
+
+def list_texts(conn: sqlite3.Connection) -> list[TextItem]:
+    rows = conn.execute(
+        "SELECT id, title, body, difficulty, created_at FROM texts ORDER BY id"
+    ).fetchall()
+    return [TextItem(*row) for row in rows]
+
+
+def delete_text(conn: sqlite3.Connection, text_id: int) -> bool:
+    cur = conn.execute("DELETE FROM texts WHERE id = ?", (text_id,))
+    return cur.rowcount > 0
 
 
 def replace_intervals(
@@ -136,6 +190,42 @@ def get_nuclei(conn: sqlite3.Connection, recording_id: int) -> list[int]:
         (recording_id,),
     ).fetchall()
     return [t for (t,) in rows]
+
+
+def replace_reading_words(
+    conn: sqlite3.Connection, recording_id: int, rows: list[ReadingWord]
+) -> None:
+    with conn:
+        conn.execute("DELETE FROM reading_words WHERE recording_id = ?", (recording_id,))
+        conn.executemany(
+            "INSERT INTO reading_words"
+            " (recording_id, position, op, ref_index, ref_word, spoken_word,"
+            "  start_ms, end_ms, confidence)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    recording_id,
+                    r.position,
+                    r.op,
+                    r.ref_index,
+                    r.ref_word,
+                    r.spoken_word,
+                    r.start_ms,
+                    r.end_ms,
+                    r.confidence,
+                )
+                for r in rows
+            ],
+        )
+
+
+def get_reading_words(conn: sqlite3.Connection, recording_id: int) -> list[ReadingWord]:
+    rows = conn.execute(
+        "SELECT position, op, ref_index, ref_word, spoken_word, start_ms, end_ms, confidence"
+        " FROM reading_words WHERE recording_id = ? ORDER BY position",
+        (recording_id,),
+    ).fetchall()
+    return [ReadingWord(*row) for row in rows]
 
 
 def get_recording(conn: sqlite3.Connection, recording_id: int) -> Recording | None:

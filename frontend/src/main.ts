@@ -1,25 +1,60 @@
 import {
-  createSession,
+  createSessionWithText,
+  createText,
   getAnalysis,
+  getReading,
   listSessions,
+  listTexts,
   uploadRecording,
   type AnalysisResult,
   type Mode,
 } from "./api";
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
+import { renderReading } from "./reading";
 
 const recordBtn = document.querySelector<HTMLButtonElement>("#record")!;
 const modeSelect = document.querySelector<HTMLSelectElement>("#mode")!;
+const textSelect = document.querySelector<HTMLSelectElement>("#text-select")!;
+const referenceEl = document.querySelector<HTMLDivElement>("#reference")!;
 const statusEl = document.querySelector<HTMLDivElement>("#status")!;
-const sessionsBody = document.querySelector<HTMLTableSectionElement>("#sessions tbody")!;
+const resultEl = document.querySelector<HTMLDivElement>("#result")!;
 const analysisEl = document.querySelector<HTMLDivElement>("#analysis")!;
+const sessionsBody = document.querySelector<HTMLTableSectionElement>("#sessions tbody")!;
+const textForm = document.querySelector<HTMLFormElement>("#text-form")!;
 
 let mic: MicCapture | null = null;
 const recorder = new PcmRecorder();
 
 function setStatus(html: string): void {
   statusEl.innerHTML = html;
+}
+
+function currentMode(): Mode {
+  return modeSelect.value as Mode;
+}
+
+async function refreshTexts(): Promise<void> {
+  const texts = await listTexts();
+  textSelect.innerHTML = texts
+    .map((t) => `<option value="${t.id}">${t.title}</option>`)
+    .join("");
+  updateModeUi();
+}
+
+function updateModeUi(): void {
+  const isReading = currentMode() === "read_aloud";
+  textSelect.hidden = !isReading;
+  const opt = textSelect.selectedOptions[0];
+  if (isReading && opt) {
+    void listTexts().then((texts) => {
+      const t = texts.find((x) => x.id === Number(opt.value));
+      referenceEl.textContent = t ? t.body : "";
+      referenceEl.hidden = !t;
+    });
+  } else {
+    referenceEl.hidden = true;
+  }
 }
 
 async function refreshSessions(): Promise<void> {
@@ -79,8 +114,10 @@ async function stopRecording(): Promise<void> {
   recordBtn.textContent = "Record";
   recordBtn.classList.remove("recording");
 
-  setStatus("Uploading…");
-  const session = await createSession(modeSelect.value as Mode);
+  const mode = currentMode();
+  const textId = mode === "read_aloud" ? Number(textSelect.value) : null;
+  setStatus("Uploading & analysing…");
+  const session = await createSessionWithText(mode, textId || null);
   const result = await uploadRecording(session.id, wav, settings);
 
   const v = result.capture_verification;
@@ -90,7 +127,13 @@ async function stopRecording(): Promise<void> {
   setStatus(
     `Recording ${result.id} stored (${(result.duration_ms / 1000).toFixed(1)} s).\n${verdict}`,
   );
-  renderAnalysis(await getAnalysis(result.id));
+
+  const analysis = await getAnalysis(result.id);
+  renderAnalysis(analysis);
+  resultEl.innerHTML = "";
+  if (mode === "read_aloud" && textId) {
+    renderReading(resultEl, await getReading(result.id), analysis);
+  }
   await refreshSessions();
 }
 
@@ -98,5 +141,23 @@ recordBtn.addEventListener("click", () => {
   const action = mic ? stopRecording() : startRecording();
   action.catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
 });
+modeSelect.addEventListener("change", updateModeUi);
+textSelect.addEventListener("change", updateModeUi);
 
+textForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const data = new FormData(textForm);
+  createText(
+    String(data.get("title") ?? ""),
+    String(data.get("body") ?? ""),
+    String(data.get("difficulty") ?? "") || null,
+  )
+    .then(() => {
+      textForm.reset();
+      return refreshTexts();
+    })
+    .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+});
+
+refreshTexts().catch(() => undefined);
 refreshSessions().catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));

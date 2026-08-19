@@ -7,7 +7,7 @@
     <style>
       body {
         font-family: system-ui, sans-serif;
-        max-width: 40rem;
+        max-width: 46rem;
         margin: 2rem auto;
         padding: 0 1rem;
         line-height: 1.5;
@@ -20,46 +20,50 @@
         background: #c0392b;
         color: white;
       }
-      .warn {
-        color: #c0392b;
-      }
-      .ok {
-        color: #27ae60;
-      }
-      #status {
-        margin-top: 1rem;
-        white-space: pre-wrap;
-      }
-      table {
-        border-collapse: collapse;
+      .warn { color: #c0392b; }
+      .ok { color: #27ae60; }
+      #status { margin-top: 1rem; white-space: pre-wrap; }
+      #reference {
+        font-size: 1.25rem;
+        line-height: 1.9;
+        background: #f8f6f0;
+        border: 1px solid #e0dcd0;
+        border-radius: 6px;
+        padding: 1rem 1.25rem;
         margin-top: 1rem;
       }
-      td,
-      th {
+      table { border-collapse: collapse; margin-top: 1rem; }
+      td, th {
         border: 1px solid #ccc;
         padding: 0.25rem 0.6rem;
         text-align: left;
       }
-      .histrow {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        margin: 0.15rem 0;
-      }
-      .histlabel {
-        width: 7rem;
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-      }
-      .histbar {
-        display: inline-block;
-        height: 0.9rem;
-        background: #3498db;
-        min-width: 1px;
-      }
-      .hist {
-        margin-top: 0.75rem;
-        max-width: 24rem;
+      .histrow { display: flex; align-items: center; gap: 0.5rem; margin: 0.15rem 0; }
+      .histlabel { width: 7rem; text-align: right; font-variant-numeric: tabular-nums; }
+      .histbar { display: inline-block; height: 0.9rem; background: #3498db; min-width: 1px; }
+      .hist { margin-top: 0.75rem; max-width: 24rem; }
+
+      /* Mode A markup */
+      .passage { font-size: 1.25rem; line-height: 2.1; }
+      .w { padding: 0.05rem 0.15rem; border-radius: 3px; cursor: default; }
+      .w[data-start] { cursor: pointer; }
+      .w-suspect { background: #fdf3d0; }
+      .w-bad { background: #fadcd9; }
+      .w-substitute { background: #f5b7b1; text-decoration: underline wavy #c0392b; }
+      .w-skip { text-decoration: line-through; color: #999; }
+      .w-insert { color: #8e44ad; font-style: italic; }
+      .w-active { outline: 2px solid #2980b9; }
+      .gap { color: #b03a2e; font-size: 0.8em; vertical-align: super; }
+      .legend { font-size: 0.85rem; color: #555; }
+      .summary-strip strong { font-variant-numeric: tabular-nums; }
+
+      details { margin-top: 2rem; }
+      #text-form input, #text-form textarea {
+        display: block;
+        width: 100%;
+        margin: 0.3rem 0;
+        font: inherit;
+        box-sizing: border-box;
       }
     </style>
   </head>
@@ -73,10 +77,25 @@
           <option value="spontaneous">B — spontaneous</option>
         </select>
       </label>
+      <select id="text-select"></select>
       <button id="record">Record</button>
     </p>
+    <div id="reference" hidden></div>
     <div id="status"></div>
+    <div id="result"></div>
     <div id="analysis"></div>
+
+    <details>
+      <summary>Text library</summary>
+      <form id="text-form">
+        <input name="title" placeholder="Title" required />
+        <textarea name="body" placeholder="Passage body (public-domain / self-written only)"
+                  rows="5" required></textarea>
+        <input name="difficulty" placeholder="Difficulty (optional)" />
+        <button type="submit">Add text</button>
+      </form>
+    </details>
+
     <h2>Sessions</h2>
     <table id="sessions">
       <thead>

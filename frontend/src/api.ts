@@ -81,3 +81,69 @@ export async function getAnalysis(
   const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
   return (await checkOk(await fetch(`/api/recordings/${recordingId}/analysis${q}`))).json();
 }
+
+export interface TextItem {
+  id: number;
+  title: string;
+  body: string;
+  difficulty: string | null;
+}
+
+export interface ReadingWord {
+  position: number;
+  op: "match" | "substitute" | "skip" | "insert";
+  ref_index: number | null;
+  ref_word: string | null;
+  spoken_word: string | null;
+  start_ms: number | null;
+  end_ms: number | null;
+  confidence: number | null;
+}
+
+export interface ReadingResult {
+  recording_id: number;
+  reference: { title: string; body: string } | null;
+  words: ReadingWord[];
+  summary: {
+    accuracy: number;
+    hesitation_ms: number;
+    articulation_rate_acoustic: number | null;
+  };
+}
+
+export async function listTexts(): Promise<TextItem[]> {
+  return (await checkOk(await fetch("/api/texts"))).json();
+}
+
+export async function createText(
+  title: string,
+  body: string,
+  difficulty: string | null,
+): Promise<{ id: number }> {
+  const resp = await fetch("/api/texts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, body, difficulty }),
+  });
+  return (await checkOk(resp)).json();
+}
+
+export async function createSessionWithText(
+  mode: Mode,
+  textId: number | null,
+): Promise<{ id: number }> {
+  const resp = await fetch("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(textId === null ? { mode } : { mode, text_id: textId }),
+  });
+  return (await checkOk(resp)).json();
+}
+
+export async function getReading(recordingId: number): Promise<ReadingResult> {
+  return (await checkOk(await fetch(`/api/recordings/${recordingId}/reading`))).json();
+}
+
+export function audioUrl(recordingId: number): string {
+  return `/api/recordings/${recordingId}/audio`;
+}

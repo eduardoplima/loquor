@@ -6,15 +6,19 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator, model_validator
 
 from loquor import db
+from loquor.asr import Transcriber
 from loquor.audio.capture import verify_capture_settings
 from loquor.audio.normalize import normalize_to_analysis_wav
 from loquor.audio.syllable_nuclei import detect_syllable_nuclei
 from loquor.audio.vad import detect_intervals
 from loquor.metrics.acoustic import acoustic_articulation_rate, pause_stats, phonation_time_ratio
+from loquor.modea.align import ReferenceAligner
+from loquor.modea.pipeline import analyze_reading, reading_accuracy
 from loquor.models import Mode
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
@@ -25,6 +29,26 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 class SessionCreate(BaseModel):
     mode: Mode
     pause_threshold_ms: int = DEFAULT_PAUSE_THRESHOLD_MS
+    text_id: int | None = None
+
+    @model_validator(mode="after")
+    def _text_only_for_read_aloud(self) -> "SessionCreate":
+        if self.text_id is not None and self.mode != "read_aloud":
+            raise ValueError("text_id is only valid for read_aloud sessions")
+        return self
+
+
+class TextCreate(BaseModel):
+    title: str
+    body: str
+    difficulty: str | None = None
+
+    @field_validator("title", "body")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip()
 
 
 def _conn(request: Request) -> sqlite3.Connection:
@@ -35,7 +59,23 @@ def _conn(request: Request) -> sqlite3.Connection:
 Conn = Annotated[sqlite3.Connection, Depends(_conn)]
 
 
-def create_app(data_dir: Path) -> FastAPI:
+def _default_transcriber() -> Transcriber:
+    from loquor.asr import CrisperWhisperTranscriber
+
+    return CrisperWhisperTranscriber()
+
+
+def _default_aligner() -> ReferenceAligner:
+    from loquor.modea.align import MMSAligner
+
+    return MMSAligner()
+
+
+def create_app(
+    data_dir: Path,
+    transcriber: Transcriber | None = None,
+    aligner: ReferenceAligner | None = None,
+) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
     recordings_dir = data_dir / "recordings"
@@ -45,9 +85,25 @@ def create_app(data_dir: Path) -> FastAPI:
     app.state.db = db.connect(data_dir / "loquor.db")
     app.state.recordings_dir = recordings_dir
 
+    def get_transcriber() -> Transcriber:
+        nonlocal transcriber
+        if transcriber is None:
+            transcriber = _default_transcriber()
+        return transcriber
+
+    def get_aligner() -> ReferenceAligner:
+        nonlocal aligner
+        if aligner is None:
+            aligner = _default_aligner()
+        return aligner
+
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:
-        session_id = db.create_session(conn, body.mode, body.pause_threshold_ms)
+        if body.text_id is not None and db.get_text(conn, body.text_id) is None:
+            raise HTTPException(status_code=404, detail="text not found")
+        session_id = db.create_session(
+            conn, body.mode, body.pause_threshold_ms, text_id=body.text_id
+        )
         return {"id": session_id, "mode": body.mode}
 
     @app.get("/api/sessions")
@@ -61,6 +117,27 @@ def create_app(data_dir: Path) -> FastAPI:
             }
             for s in db.list_sessions(conn)
         ]
+
+    @app.post("/api/texts", status_code=201)
+    def create_text(body: TextCreate, conn: Conn) -> dict[str, object]:
+        text_id = db.create_text(conn, body.title, body.body, body.difficulty)
+        return {"id": text_id}
+
+    @app.get("/api/texts")
+    def list_texts(conn: Conn) -> list[dict[str, object]]:
+        return [t.__dict__ for t in db.list_texts(conn)]
+
+    @app.get("/api/texts/{text_id}")
+    def get_text(text_id: int, conn: Conn) -> dict[str, object]:
+        text = db.get_text(conn, text_id)
+        if text is None:
+            raise HTTPException(status_code=404, detail="text not found")
+        return text.__dict__
+
+    @app.delete("/api/texts/{text_id}", status_code=204)
+    def delete_text(text_id: int, conn: Conn) -> None:
+        if not db.delete_text(conn, text_id):
+            raise HTTPException(status_code=404, detail="text not found")
 
     @app.post("/api/sessions/{session_id}/recordings", status_code=201)
     def upload_recording(
@@ -95,11 +172,54 @@ def create_app(data_dir: Path) -> FastAPI:
         )
         db.replace_intervals(conn, recording_id, intervals)
         db.replace_nuclei(conn, recording_id, nuclei)
+
+        session = db.get_session(conn, session_id)
+        assert session is not None
+        if session.mode == "read_aloud" and session.text_id is not None:
+            text = db.get_text(conn, session.text_id)
+            assert text is not None
+            rows = analyze_reading(norm.path, text.body, get_transcriber(), get_aligner())
+            db.replace_reading_words(conn, recording_id, rows)
+
         return {
             "id": recording_id,
             "wav_path": str(norm.path),
             "duration_ms": norm.duration_ms,
             "capture_verification": {"ok": verification.ok, "problems": verification.problems},
+        }
+
+    @app.get("/api/recordings/{recording_id}/audio")
+    def recording_audio(recording_id: int, conn: Conn) -> FileResponse:
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        return FileResponse(recording.wav_path, media_type="audio/wav")
+
+    @app.get("/api/recordings/{recording_id}/reading")
+    def recording_reading(recording_id: int, conn: Conn) -> dict[str, object]:
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        session = db.get_session(conn, recording.session_id)
+        assert session is not None
+        if session.mode != "read_aloud":
+            raise HTTPException(
+                status_code=409, detail="reading analysis exists only for read_aloud sessions"
+            )
+        text = db.get_text(conn, session.text_id) if session.text_id is not None else None
+        rows = db.get_reading_words(conn, recording_id)
+        intervals = db.get_intervals(conn, recording_id)
+        nuclei = db.get_nuclei(conn, recording_id)
+        stats = pause_stats(intervals, session.pause_threshold_ms, recording.duration_ms)
+        return {
+            "recording_id": recording_id,
+            "reference": {"title": text.title, "body": text.body} if text else None,
+            "words": [asdict(r) for r in rows],
+            "summary": {
+                "accuracy": reading_accuracy(rows),
+                "hesitation_ms": stats.total_ms,
+                "articulation_rate_acoustic": acoustic_articulation_rate(len(nuclei), intervals),
+            },
         }
 
     @app.get("/api/recordings/{recording_id}/analysis")

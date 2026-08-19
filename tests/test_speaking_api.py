@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import FakeAligner, FakeTranscriber
+from fakes import FakeAligner, FakeAnnotator, FakeTranscriber
 from fastapi.testclient import TestClient
 
 from loquor.app import create_app
@@ -31,6 +31,7 @@ def client(tmp_path: Path):  # type: ignore[no-untyped-def]
         tmp_path,
         transcriber=FakeTranscriber(words),
         aligner=FakeAligner([(s, e, 0.9) for _, s, e in words]),
+        clause_annotator=FakeAnnotator(),
     )
     with TestClient(app) as c:
         yield c
@@ -130,3 +131,27 @@ class TestRepairMetrics:
         # every repair metric explains itself (trap #4)
         for metric in r.values():
             assert metric["caveat"]
+
+
+class TestPauseLocations:
+    def test_pauses_classified_and_rates_never_pooled(self, client: TestClient) -> None:
+        rec_id = _upload_spontaneous(client)
+        body = client.get(f"/api/recordings/{rec_id}/speaking").json()
+
+        locs = body["pause_locations"]
+        by_loc: dict[str, list[dict[str, object]]] = {}
+        for p in locs:
+            by_loc.setdefault(p["location"], []).append(p)
+        # fixture gap 1298-1898 falls after 'because'-clause boundary (fake marks
+        # word 3 as clause start -> gap 2 boundary); gap 2792-3192 is mid-clause
+        assert len(by_loc.get("end_clause", [])) == 1
+        assert len(by_loc.get("mid_clause", [])) == 1
+        assert len(by_loc.get("edge", [])) == 2
+
+        b = body["breakdown"]
+        assert b["mid_clause_pause_count"] == 1
+        assert b["end_clause_pause_count"] == 1
+        assert b["mid_clause_pause_rate_per_min"] > 0
+        assert b["end_clause_pause_rate_per_min"] > 0
+        assert "pooled" not in b  # there is no combined number
+        assert b["caveat"]

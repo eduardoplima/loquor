@@ -12,17 +12,29 @@ function repairRow(name: string, m: RepairMetric): string {
     <td>${badge}</td></tr>`;
 }
 
-/** Pause timeline: full-width track, speech vs silence; pauses >= threshold flagged.
- *  Clause-boundary colouring arrives with M5; until then all pauses share one colour. */
+/** Pause timeline: full-width track; pauses >= threshold coloured by clause location. */
 function timelineHtml(r: SpeakingResult): string {
   const total = r.duration_ms;
+  const locationOf = (iv: { start_ms: number; end_ms: number }): string | null => {
+    const mid = (iv.start_ms + iv.end_ms) / 2;
+    const p = r.pause_locations.find((x) => x.start_ms <= mid && mid <= x.end_ms);
+    return p ? p.location : null;
+  };
   const segs = r.intervals
     .map((iv) => {
       const left = (iv.start_ms / total) * 100;
       const width = ((iv.end_ms - iv.start_ms) / total) * 100;
-      const isPause = iv.kind === "silence" && iv.end_ms - iv.start_ms >= r.threshold_ms;
-      const cls = iv.kind === "speech" ? "tl-speech" : isPause ? "tl-pause" : "tl-gap";
-      const title = `${iv.kind} ${iv.start_ms}–${iv.end_ms} ms`;
+      let cls = "tl-gap";
+      let extra = "";
+      if (iv.kind === "speech") {
+        cls = "tl-speech";
+      } else if (iv.end_ms - iv.start_ms >= r.threshold_ms) {
+        const loc = locationOf(iv);
+        cls =
+          loc === "mid_clause" ? "tl-mid" : loc === "end_clause" ? "tl-end" : "tl-edge";
+        extra = loc ? ` (${loc.replace("_", "-")})` : "";
+      }
+      const title = `${iv.kind} ${iv.start_ms}–${iv.end_ms} ms${extra}`;
       return `<span class="${cls}" style="left:${left}%;width:${width}%" title="${title}"></span>`;
     })
     .join("");
@@ -43,9 +55,10 @@ export function renderSpeaking(container: HTMLElement, r: SpeakingResult): void 
     ${timelineHtml(r)}
     <p class="legend">
       <span class="tl-key tl-speech"></span> speech
-      <span class="tl-key tl-pause"></span> pause ≥ ${r.threshold_ms} ms
+      <span class="tl-key tl-mid"></span> mid-clause pause
+      <span class="tl-key tl-end"></span> clause-boundary pause
+      <span class="tl-key tl-edge"></span> edge silence
       <span class="tl-key tl-gap"></span> sub-threshold gap
-      — clause-boundary colouring lands with clause analysis (M5)
     </p>
     <p class="transcript">${r.transcript || "<em>no speech recognised</em>"}</p>
     <h3>Utterance fluency (speed)${fallbackNote}</h3>
@@ -59,6 +72,18 @@ export function renderSpeaking(container: HTMLElement, r: SpeakingResult): void 
       <tr><td>Mean length of run</td><td>${fmt(m.mean_length_of_run)} syllables</td></tr>
       <tr><td>Pauses</td><td>${r.pause_stats.count}
           (${fmt(r.pause_stats.per_minute, 1)}/min, mean ${fmt(r.pause_stats.mean_ms, 0)} ms)</td></tr>
+    </table>
+    <h3>Breakdown — pause location
+        <small title="${r.breakdown.caveat}">(heuristic ⓘ)</small></h3>
+    <table>
+      <tr><td>Mid-clause pauses</td>
+          <td><strong>${r.breakdown.mid_clause_pause_count}</strong>
+              (${r.breakdown.mid_clause_pause_rate_per_min.toFixed(1)}/min)
+              — formulation breakdown signal</td></tr>
+      <tr><td>Clause-boundary pauses</td>
+          <td><strong>${r.breakdown.end_clause_pause_count}</strong>
+              (${r.breakdown.end_clause_pause_rate_per_min.toFixed(1)}/min)
+              — native-like</td></tr>
     </table>
     <h3>Repair <small>(hover a confidence badge for its caveat)</small></h3>
     <table>

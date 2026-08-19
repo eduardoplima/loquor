@@ -36,6 +36,8 @@ from loquor.metrics.repair import (
 )
 from loquor.modea.align import ReferenceAligner
 from loquor.modea.pipeline import analyze_reading, reading_accuracy
+from loquor.modeb.clause_engines import ClauseAnnotator
+from loquor.modeb.clauses import boundary_gaps, classify_pauses
 from loquor.modeb.pipeline import SpokenWord, analyze_speaking
 from loquor.models import Interval, Mode
 
@@ -137,10 +139,17 @@ def _default_aligner() -> ReferenceAligner:
     return MMSAligner()
 
 
+def _default_annotator() -> ClauseAnnotator:
+    from loquor.modeb.clause_engines import FullstopSpacyAnnotator
+
+    return FullstopSpacyAnnotator()
+
+
 def create_app(
     data_dir: Path,
     transcriber: Transcriber | None = None,
     aligner: ReferenceAligner | None = None,
+    clause_annotator: ClauseAnnotator | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -162,6 +171,12 @@ def create_app(
         if aligner is None:
             aligner = _default_aligner()
         return aligner
+
+    def get_annotator() -> ClauseAnnotator:
+        nonlocal clause_annotator
+        if clause_annotator is None:
+            clause_annotator = _default_annotator()
+        return clause_annotator
 
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:
@@ -267,7 +282,9 @@ def create_app(
             rows = analyze_reading(norm.path, text.body, get_transcriber(), get_aligner())
             db.replace_reading_words(conn, recording_id, rows)
         elif session.mode == "spontaneous":
-            spoken = analyze_speaking(norm.path, get_transcriber(), get_aligner())
+            spoken = analyze_speaking(
+                norm.path, get_transcriber(), get_aligner(), get_annotator()
+            )
             db.replace_transcript_words(conn, recording_id, spoken)
 
         return {
@@ -335,9 +352,37 @@ def create_app(
         timed = [TimedWord(w.text, w.start_ms, w.end_ms, w.syllables) for w in words]
         total_syllables = sum(w.syllables for w in words)
         rule_words = sum(1 for w in words if w.syllable_method == "rule")
+        boundaries = boundary_gaps(
+            [w.punct_label for w in words],
+            [w.position for w in words if w.is_clause_start],
+        )
+        locations = classify_pauses(
+            pause_list, [(w.start_ms, w.end_ms) for w in words], boundaries
+        )
+        minutes = recording.duration_ms / 60_000
+        mid = [loc for loc in locations if loc.location == "mid_clause"]
+        end = [loc for loc in locations if loc.location == "end_clause"]
         return {
             "recording_id": recording_id,
             "prompt": {"title": prompt.title, "body": prompt.body} if prompt else None,
+            "pause_locations": [
+                {
+                    "start_ms": loc.pause.start_ms,
+                    "end_ms": loc.pause.end_ms,
+                    "location": loc.location,
+                    "gap": loc.gap,
+                }
+                for loc in locations
+            ],
+            "breakdown": {
+                "mid_clause_pause_count": len(mid),
+                "end_clause_pause_count": len(end),
+                "mid_clause_pause_rate_per_min": len(mid) / minutes if minutes else 0.0,
+                "end_clause_pause_rate_per_min": len(end) / minutes if minutes else 0.0,
+                "caveat": "Clause boundaries are heuristic: restored punctuation "
+                "(parliamentary-speech model) plus a dependency parse over the "
+                "disfluent transcript. Edge pauses are excluded from both rates.",
+            },
             "transcript": " ".join(w.text for w in words),
             "words": [asdict(w) for w in words],
             "metrics": {

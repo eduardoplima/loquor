@@ -26,3 +26,15 @@ class FakeAligner:
             assert len(words) == len(self.spans)
             return self.spans
         return [AlignmentSpan(i * 100 + 5, i * 100 + 85, 0.9) for i in range(len(words))]
+
+
+class FakeAnnotator:
+    """Marks word 3 as a clause start and the last word as sentence-final."""
+
+    def annotate(self, words):  # type: ignore[no-untyped-def]
+        from loquor.modeb.clause_engines import ClauseAnnotation
+
+        labels = ["0"] * len(words)
+        if labels:
+            labels[-1] = "."
+        return ClauseAnnotation(punct_labels=labels, clause_starts=[3] if len(words) > 3 else [])

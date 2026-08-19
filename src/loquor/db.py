@@ -82,7 +82,9 @@ CREATE TABLE IF NOT EXISTS transcript_words (
     start_ms INTEGER,
     end_ms INTEGER,
     syllables INTEGER NOT NULL,
-    syllable_method TEXT NOT NULL CHECK (syllable_method IN ('cmudict', 'rule', 'none'))
+    syllable_method TEXT NOT NULL CHECK (syllable_method IN ('cmudict', 'rule', 'none')),
+    punct_label TEXT NOT NULL DEFAULT '0',
+    is_clause_start INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_transcript_words_recording ON transcript_words(recording_id);
 """
@@ -94,7 +96,21 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Migrations-lite: add columns that CREATE TABLE IF NOT EXISTS won't add."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(transcript_words)")}
+    if "punct_label" not in existing:
+        conn.execute(
+            "ALTER TABLE transcript_words ADD COLUMN punct_label TEXT NOT NULL DEFAULT '0'"
+        )
+    if "is_clause_start" not in existing:
+        conn.execute(
+            "ALTER TABLE transcript_words ADD COLUMN is_clause_start INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _now() -> str:
@@ -218,11 +234,12 @@ def replace_transcript_words(
         conn.execute("DELETE FROM transcript_words WHERE recording_id = ?", (recording_id,))
         conn.executemany(
             "INSERT INTO transcript_words"
-            " (recording_id, position, word, start_ms, end_ms, syllables, syllable_method)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " (recording_id, position, word, start_ms, end_ms, syllables, syllable_method,"
+            "  punct_label, is_clause_start)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (recording_id, r.position, r.text, r.start_ms, r.end_ms, r.syllables,
-                 r.syllable_method)
+                 r.syllable_method, r.punct_label, int(r.is_clause_start))
                 for r in rows
             ],
         )
@@ -230,11 +247,24 @@ def replace_transcript_words(
 
 def get_transcript_words(conn: sqlite3.Connection, recording_id: int) -> list[SpokenWord]:
     rows = conn.execute(
-        "SELECT position, word, start_ms, end_ms, syllables, syllable_method"
+        "SELECT position, word, start_ms, end_ms, syllables, syllable_method,"
+        " punct_label, is_clause_start"
         " FROM transcript_words WHERE recording_id = ? ORDER BY position",
         (recording_id,),
     ).fetchall()
-    return [SpokenWord(*row) for row in rows]
+    return [
+        SpokenWord(
+            position=r[0],
+            text=r[1],
+            start_ms=r[2],
+            end_ms=r[3],
+            syllables=r[4],
+            syllable_method=r[5],
+            punct_label=r[6],
+            is_clause_start=bool(r[7]),
+        )
+        for r in rows
+    ]
 
 
 def replace_intervals(

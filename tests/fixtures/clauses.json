@@ -1,0 +1,22 @@
+{
+  "parts": [
+    "I like apples",
+    "because they are very",
+    "tasty indeed"
+  ],
+  "gaps_ms": [
+    [
+      1224,
+      1824
+    ],
+    [
+      2818,
+      3418
+    ]
+  ],
+  "expected_locations": [
+    "end_clause",
+    "mid_clause"
+  ],
+  "total_ms": 4555
+}

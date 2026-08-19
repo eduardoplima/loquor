@@ -170,6 +170,8 @@ export interface SpeakingResult {
     mean_length_of_run: number | null;
   };
   repair: RepairSection;
+  pause_locations: PauseLocationInfo[];
+  breakdown: BreakdownSection;
   syllable_fallback_rate: number;
   pause_stats: PauseStats;
   intervals: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
@@ -219,4 +221,19 @@ export interface RepairSection {
   filled_pauses: RepairMetric;
   repetitions: RepairMetric;
   false_starts: RepairMetric;
+}
+
+export interface PauseLocationInfo {
+  start_ms: number;
+  end_ms: number;
+  location: "mid_clause" | "end_clause" | "edge";
+  gap: number | null;
+}
+
+export interface BreakdownSection {
+  mid_clause_pause_count: number;
+  end_clause_pause_count: number;
+  mid_clause_pause_rate_per_min: number;
+  end_clause_pause_rate_per_min: number;
+  caveat: string;
 }

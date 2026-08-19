@@ -94,3 +94,40 @@ test("repair metrics panel shows confidence badges", async ({ page }) => {
   await expect(page.locator("#result")).toContainText("Filled pauses");
   await expect(page.locator("#result .conf").first()).toBeVisible();
 });
+
+test("trends views are strictly segregated by mode", async ({ page, request }) => {
+  test.setTimeout(240000);
+  // Seed a real speech recording via the API (a fake-mic tone yields no transcript,
+  // so word-based Mode B metrics would legitimately be absent).
+  const fs = await import("node:fs");
+  const session = await (
+    await request.post("/api/sessions", { data: { mode: "spontaneous" } })
+  ).json();
+  const upload = await request.post(`/api/sessions/${session.id}/recordings`, {
+    multipart: {
+      audio: {
+        name: "speech.wav",
+        mimeType: "audio/wav",
+        buffer: fs.readFileSync("../tests/fixtures/speech_gaps.wav"),
+      },
+      capture_meta: JSON.stringify({
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      }),
+    },
+  });
+  expect(upload.status()).toBe(201);
+
+  await page.goto("/");
+  await page.click("#trend-b");
+  await expect(page.locator("#trends")).toContainText("Mode B — spontaneous");
+  await expect(page.locator("#trends")).toContainText("Speech rate");
+  await expect(page.locator("#trends .trend-card svg").first()).toBeVisible();
+
+  await page.click("#trend-a");
+  await expect(page.locator("#trends")).toContainText("Mode A — read-aloud");
+  // utterance-fluency metrics must never appear on the Mode A view
+  await expect(page.locator("#trends")).not.toContainText("Speech rate");
+  await expect(page.locator("#trends")).not.toContainText("Mean length of run");
+});

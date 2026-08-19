@@ -292,3 +292,28 @@ promptForm.addEventListener("submit", (e) => {
 refreshTexts().catch(() => undefined);
 refreshPrompts().catch(() => undefined);
 refreshSessions().catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
+
+// --- Trends (M6): one mode at a time, never a combined view ---
+import { getTrends, renderTrends } from "./trends";
+
+const trendsEl = document.querySelector<HTMLDivElement>("#trends")!;
+const trendThreshold = document.querySelector<HTMLInputElement>("#trend-threshold")!;
+let trendMode: Mode = "read_aloud";
+
+function loadTrends(): void {
+  const t = trendThreshold.value === "" ? undefined : Number(trendThreshold.value);
+  getTrends(trendMode, t)
+    .then((r) => renderTrends(trendsEl, r))
+    .catch((err: unknown) => {
+      trendsEl.innerHTML = `<span class="warn">${String(err)}</span>`;
+    });
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>("#trend-a, #trend-b")) {
+  btn.addEventListener("click", () => {
+    trendMode = btn.dataset.mode as Mode;
+    loadTrends();
+  });
+}
+trendThreshold.addEventListener("change", loadTrends);
+loadTrends();

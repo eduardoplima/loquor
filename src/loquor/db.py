@@ -339,6 +339,24 @@ def get_reading_words(conn: sqlite3.Connection, recording_id: int) -> list[Readi
     return [ReadingWord(*row) for row in rows]
 
 
+def list_recordings_by_mode(
+    conn: sqlite3.Connection, mode: Mode
+) -> list[tuple[Recording, Session]]:
+    """All recordings of one mode with their sessions, ordered by session creation.
+
+    The mode filter lives here, at the query layer: trend data for one mode can never
+    include the other mode's recordings.
+    """
+    rows = conn.execute(
+        "SELECT r.id, r.session_id, r.wav_path, r.sample_rate, r.duration_ms, r.capture_meta,"
+        f"       {', '.join('s.' + c for c in _SESSION_COLS.split(', '))}"
+        " FROM recordings r JOIN sessions s ON s.id = r.session_id"
+        " WHERE s.mode = ? ORDER BY s.created_at, r.id",
+        (mode,),
+    ).fetchall()
+    return [(Recording(*row[:6]), Session(*row[6:])) for row in rows]
+
+
 def get_recording(conn: sqlite3.Connection, recording_id: int) -> Recording | None:
     row = conn.execute(
         "SELECT id, session_id, wav_path, sample_rate, duration_ms, capture_meta"

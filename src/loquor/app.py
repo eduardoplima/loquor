@@ -400,6 +400,68 @@ def create_app(
             "duration_ms": recording.duration_ms,
         }
 
+    @app.get("/api/trends/{mode}")
+    def trends(mode: Mode, conn: Conn, threshold_ms: int | None = None) -> dict[str, object]:
+        """Per-metric time series for ONE mode. There is no combined view, ever."""
+        series: dict[str, list[dict[str, object]]] = {}
+
+        def add(name: str, rec_id: int, created: str, value: float | None) -> None:
+            if value is not None:
+                series.setdefault(name, []).append(
+                    {"recording_id": rec_id, "created_at": created, "value": value}
+                )
+
+        for recording, session in db.list_recordings_by_mode(conn, mode):
+            threshold = threshold_ms if threshold_ms is not None else session.pause_threshold_ms
+            intervals = db.get_intervals(conn, recording.id)
+            nuclei = db.get_nuclei(conn, recording.id)
+            stats = pause_stats(intervals, threshold, recording.duration_ms)
+            rid, created = recording.id, session.created_at
+            minutes = recording.duration_ms / 60_000
+
+            add("phonation_time_ratio", rid, created,
+                phonation_time_ratio(intervals, recording.duration_ms))
+            add("articulation_rate_acoustic", rid, created,
+                acoustic_articulation_rate(len(nuclei), intervals))
+            add("pause_count", rid, created, stats.count)
+            add("mean_pause_ms", rid, created, stats.mean_ms)
+
+            if mode == "read_aloud":
+                rows = db.get_reading_words(conn, recording.id)
+                if rows:
+                    add("accuracy", rid, created, reading_accuracy(rows))
+                add("hesitation_ms", rid, created, stats.total_ms)
+            else:
+                words = db.get_transcript_words(conn, recording.id)
+                if not words:
+                    continue
+                texts = [w.text for w in words]
+                total_syllables = sum(w.syllables for w in words)
+                timed = [TimedWord(w.text, w.start_ms, w.end_ms, w.syllables) for w in words]
+                pause_list = pauses(intervals, threshold)
+                boundaries = boundary_gaps(
+                    [w.punct_label for w in words],
+                    [w.position for w in words if w.is_clause_start],
+                )
+                locations = classify_pauses(
+                    pause_list, [(w.start_ms, w.end_ms) for w in words], boundaries
+                )
+                add("speech_rate", rid, created,
+                    speech_rate(total_syllables, recording.duration_ms))
+                add("articulation_rate_text", rid, created,
+                    text_articulation_rate(total_syllables, intervals))
+                add("mean_length_of_run", rid, created, mean_length_of_run(timed, pause_list))
+                add("mid_clause_pause_rate_per_min", rid, created,
+                    sum(1 for x in locations if x.location == "mid_clause") / minutes)
+                add("end_clause_pause_rate_per_min", rid, created,
+                    sum(1 for x in locations if x.location == "end_clause") / minutes)
+                add("filled_pauses_per_min", rid, created,
+                    len(filled_pause_indices(texts)) / minutes)
+                add("repetitions_per_min", rid, created, repetition_count(texts) / minutes)
+                add("false_starts_per_min", rid, created, false_start_count(texts) / minutes)
+
+        return {"mode": mode, "threshold_ms": threshold_ms, "series": series}
+
     @app.get("/api/recordings/{recording_id}/analysis")
     def recording_analysis(
         recording_id: int, conn: Conn, threshold_ms: int | None = None

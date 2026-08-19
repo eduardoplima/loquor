@@ -95,6 +95,26 @@
       .conf-medium { background: #fdf3d0; }
       .conf-low { background: #fadcd9; }
 
+      /* Trends (M6) */
+      :root { --trend-line: #2563eb; }
+      .trend-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+        gap: 0.75rem;
+      }
+      .trend-card {
+        border: 1px solid #e0dcd0;
+        border-radius: 6px;
+        padding: 0.5rem 0.75rem;
+      }
+      .trend-label { font-size: 0.8rem; color: #555; }
+      .trend-last {
+        font-size: 1.3rem;
+        font-variant-numeric: tabular-nums;
+        margin: 0.1rem 0 0.25rem;
+      }
+      #trend-threshold { width: 4.5rem; }
+
       details { margin-top: 2rem; }
       #text-form input, #text-form textarea,
       #prompt-form input, #prompt-form textarea {
@@ -150,6 +170,16 @@
         <button type="submit">Add text</button>
       </form>
     </details>
+
+    <h2>Trends</h2>
+    <p>
+      <button id="trend-a" data-mode="read_aloud">Mode A</button>
+      <button id="trend-b" data-mode="spontaneous">Mode B</button>
+      <label>threshold
+        <input id="trend-threshold" type="number" min="100" max="2000" step="50"
+               placeholder="session" /> ms</label>
+    </p>
+    <div id="trends"></div>
 
     <h2>Sessions</h2>
     <table id="sessions">

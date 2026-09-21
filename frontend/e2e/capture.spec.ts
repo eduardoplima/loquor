@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-// Fake media device (launch args in playwright.config.ts) supplies a tone as mic input.
+// Chromium's fake media device (launch args in playwright.config.ts) plays the speech
+// fixture as the microphone. No real microphone is opened.
 test("record → upload → normalized recording stored with capture verification", async ({
   page,
 }) => {
@@ -62,7 +63,7 @@ test("mode A reading flow renders marked-up passage", async ({
   await page.waitForTimeout(1500);
   await page.click("#record");
 
-  // Real ASR runs server-side; the fake-mic tone yields an arbitrary transcript, but
+  // Real ASR runs server-side; the fake mic says something other than the passage, but
   // the passage must render every reference word with a diff class either way.
   await expect(page.locator("#result .passage")).toBeVisible({
     timeout: 120000,
@@ -122,8 +123,8 @@ test("trends views are strictly segregated by mode", async ({
   request,
 }) => {
   test.setTimeout(240000);
-  // Seed a real speech recording via the API (a fake-mic tone yields no transcript,
-  // so word-based Mode B metrics would legitimately be absent).
+  // Seed a complete speech recording via the API, independent of how much of the fake
+  // mic's loop a timed take happens to catch.
   const fs = await import("node:fs");
   const session = await (
     await request.post("/api/sessions", { data: { mode: "spontaneous" } })

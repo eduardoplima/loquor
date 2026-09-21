@@ -30,6 +30,7 @@ import { PcmRecorder } from "./recorder";
 import { renderReading } from "./reading";
 import { renderPronunciation, renderSpeaking } from "./speaking";
 import { getTrends, renderTrends } from "./trends";
+import { initGame } from "./game";
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -41,6 +42,7 @@ const recordInput = el<HTMLInputElement>("record-seconds");
 const analysisEl = el("analysis");
 const languageSelect = el<HTMLSelectElement>("language-select");
 const recorder = new PcmRecorder();
+const game = initGame(() => language);
 let mode: Mode = "read_aloud";
 let language: Language = (localStorage.getItem("loquor-language") as Language) || "en";
 let phase: "idle" | "prep" | "access" | "recording" | "processing" = "idle";
@@ -252,6 +254,7 @@ async function refreshSessions(): Promise<void> {
 }
 
 function showDashboard(): void {
+  game.hide();
   el("practice").hidden = false;
   el("library").hidden = false;
   el("session-page").hidden = true;
@@ -329,6 +332,12 @@ async function openSession(sessionId: number): Promise<void> {
 }
 
 function handleLocation(): void {
+  if (window.location.hash === "#game") {
+    for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
+    game.show();
+    return;
+  }
+  game.hide();
   const match = window.location.hash.match(/^#session=(\d+)$/);
   if (match)
     void openSession(Number(match[1])).catch(() => {
@@ -550,13 +559,17 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>(
   });
 el("trend-threshold").addEventListener("change", () => void loadTrends());
 languageSelect.addEventListener("change", () => {
-  if (phase !== "idle") return;
+  if (phase !== "idle" || game.isBusy()) {
+    languageSelect.value = language; // a scene in progress keeps its language
+    return;
+  }
   language = languageSelect.value as Language;
   localStorage.setItem("loquor-language", language);
   stopPlayback();
   applyLanguage();
   renderPractice();
   handleLocation();
+  game.languageChanged();
   void Promise.all([refreshTexts(), refreshPrompts(), refreshSessions(), loadTrends()]).catch(() =>
     status(t("Some data could not be loaded. Check that the local server is running and reload."), true));
   status(language === "fr" ? "Prêt à pratiquer en français." : "Ready to practise in English.");

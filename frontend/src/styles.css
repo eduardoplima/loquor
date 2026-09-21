@@ -1256,3 +1256,184 @@ footer > span:first-child {
 .word-playback-buttons .word-listen {
   margin: 0;
 }
+
+/* Game view. During play there is deliberately little to look at. */
+.game {
+  max-width: 760px;
+  margin: 32px auto 64px;
+  padding: 0 20px;
+}
+.game-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 32px;
+}
+.game-card h1 {
+  margin: 0 0 20px;
+}
+.game-card label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.game-card select {
+  width: 100%;
+  margin-bottom: 16px;
+}
+.game-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.game-note.error,
+.game-status.error {
+  color: #a3382a;
+}
+.scenario-brief {
+  border-left: 3px solid var(--line);
+  padding-left: 16px;
+  margin-bottom: 20px;
+}
+.scenario-brief dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 12px 0;
+}
+.scenario-brief dt,
+.brief-cast-title {
+  font-weight: 600;
+}
+.scenario-brief dd {
+  margin: 0;
+}
+.scenario-brief ul {
+  margin: 4px 0 12px;
+  padding-left: 18px;
+}
+#game-stage {
+  text-align: center;
+  padding: 24px 0 8px;
+}
+.game-turns {
+  color: var(--muted);
+  margin: 0;
+}
+.game-speaker {
+  font-size: 28px;
+  font-weight: 600;
+  min-height: 46px;
+  margin: 8px 0 24px;
+}
+body[data-game-phase="narrating"] .game-speaker::before {
+  content: "♪ ";
+  color: var(--trend-line);
+}
+.game-record {
+  width: 168px;
+  height: 168px;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 600;
+  background: var(--green);
+  color: #fff;
+  border-color: var(--green);
+  cursor: pointer;
+}
+/* The base button:hover rule outranks a single class, and would turn this pale under white
+   text. */
+.game-record:hover:not(:disabled) {
+  background: #183c32;
+}
+.game-record[aria-pressed="true"]:hover {
+  background: #8c2f23;
+}
+.game-record:disabled {
+  background: #cfd5c8;
+  border-color: #cfd5c8;
+  cursor: default;
+}
+.game-record[aria-pressed="true"] {
+  background: #a3382a;
+  border-color: #a3382a;
+  animation: game-pulse 1.4s ease-in-out infinite;
+}
+@keyframes game-pulse {
+  50% {
+    box-shadow: 0 0 0 14px rgb(163 56 42 / 12%);
+  }
+}
+.game-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+}
+.game-status {
+  min-height: 22px;
+  text-align: center;
+  margin: 16px 0 0;
+}
+.game-report h2 small {
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 8px;
+}
+.script {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 24px;
+}
+.script .line {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  gap: 12px;
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.script .who {
+  font-weight: 600;
+  color: var(--muted);
+}
+.script .line-player .who {
+  color: var(--green);
+}
+.line-play {
+  padding: 2px 10px;
+}
+.analysis {
+  display: inline-block;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 8px;
+  margin-left: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.analysis-done {
+  color: var(--trend-line);
+  border-color: var(--trend-line);
+}
+.analysis-failed {
+  color: #a3382a;
+  border-color: #a3382a;
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-record[aria-pressed="true"] {
+    animation: none;
+  }
+}
+@media (max-width: 640px) {
+  .game-card {
+    padding: 20px;
+  }
+  .script .line {
+    grid-template-columns: 1fr auto;
+  }
+  .script .who {
+    grid-column: 1 / -1;
+  }
+}

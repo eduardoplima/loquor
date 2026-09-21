@@ -13,7 +13,8 @@
         ><img src="/loquor-logo.svg" alt="loquor" width="166" height="44"
       /></a>
       <nav aria-label="Main navigation">
-        <a href="#practice">Practice</a><a href="#library">Library</a>
+        <a href="#practice">Practice</a><a href="#library">Library</a
+        ><a href="#game">Game</a>
       </nav>
       <span class="local-note"><span class="dot"></span> Local workspace</span>
       <label class="language-picker" for="language-select">
@@ -278,6 +279,36 @@
               Add prompt <span aria-hidden="true">↗</span>
             </button>
           </form>
+        </div>
+      </section>
+      <section id="game" class="game" hidden aria-labelledby="game-title">
+        <div class="game-card">
+          <p class="eyebrow">Speech-only game</p>
+          <h1 id="game-title">Play a scene</h1>
+          <div id="game-setup">
+            <p id="game-engines" class="game-note"></p>
+            <label for="scenario-select">Scenario</label>
+            <select id="scenario-select"></select>
+            <div id="scenario-brief" class="scenario-brief"></div>
+            <button id="game-start" type="button" class="primary">Start the scene</button>
+          </div>
+          <div id="game-stage" hidden>
+            <p id="game-turns" class="game-turns"></p>
+            <p id="game-speaker" class="game-speaker" aria-live="polite"></p>
+            <button id="game-record" type="button" class="game-record" aria-pressed="false">
+              Speak
+            </button>
+            <div class="game-actions">
+              <button id="game-replay" type="button">Replay the last line</button>
+              <button id="game-retry" type="button" hidden>Try again</button>
+              <button id="game-quit" type="button">End the scene</button>
+            </div>
+          </div>
+          <p id="game-status" class="game-status" role="status" aria-live="polite"></p>
+          <div id="game-over" hidden>
+            <div id="game-report" class="game-report"></div>
+            <button id="game-again" type="button" class="primary">Play another scene</button>
+          </div>
         </div>
       </section>
     </main>

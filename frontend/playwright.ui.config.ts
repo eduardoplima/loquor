@@ -1,15 +1,17 @@
 import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "e2e",
-  testMatch: "interface.spec.ts",
+  testMatch: ["interface.spec.ts", "game.spec.ts"],
   use: {
     baseURL: "http://127.0.0.1:8322",
     channel: "chromium",
     permissions: ["microphone"],
     launchOptions: {
       args: [
-        "--use-fake-device-for-media-capture",
-        "--use-fake-ui-for-media-capture",
+        // Chromium's real switch names; a misspelt one is silently ignored and the tests
+        // would record from the machine's actual microphone.
+        "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream",
       ],
     },
   },

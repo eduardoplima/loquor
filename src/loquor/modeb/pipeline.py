@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from loquor.asr import Transcriber, transcribe_words
+from loquor.asr import Transcriber, TranscriptWord, transcribe_words
 from loquor.modea.align import ReferenceAligner
 from loquor.modeb.clause_engines import ClauseAnnotator
 from loquor.modeb.syllables import SyllableMethod, count_syllables
@@ -28,9 +28,22 @@ def analyze_speaking(
     annotator: ClauseAnnotator,
     language: str = "en",
 ) -> list[SpokenWord]:
-    """Transcribe; attach CTC-aligned timings (fallback: ASR timing), syllables, and
-    clause evidence (restored punctuation + parser clause starts) per word."""
+    """Transcribe, then annotate. The drills do both in one request."""
     transcript = transcribe_words(transcriber, wav_path, language)
+    return annotate_transcript(wav_path, transcript, aligner, annotator)
+
+
+def annotate_transcript(
+    wav_path: Path,
+    transcript: list[TranscriptWord],
+    aligner: ReferenceAligner,
+    annotator: ClauseAnnotator,
+) -> list[SpokenWord]:
+    """Attach CTC-aligned timings (fallback: ASR timing), syllables, and clause evidence
+    (restored punctuation + parser clause starts) to an existing transcript.
+
+    Separate from transcription so a game turn can be transcribed once in the request and
+    annotated later: the report then describes exactly the words the game master saw."""
     texts = [w.text for w in transcript]
     spans = aligner.align(wav_path, texts)
     annotation = annotator.annotate(texts)

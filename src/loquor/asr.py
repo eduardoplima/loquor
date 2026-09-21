@@ -28,11 +28,8 @@ class Transcriber(Protocol):
 def transcribe_words(
     transcriber: Transcriber, wav_path: Path, language: str = "en"
 ) -> list[TranscriptWord]:
-    """Call language-aware transcribers while keeping custom engines compatible."""
-    try:
-        return transcriber.transcribe(wav_path, language=language)
-    except TypeError:
-        return transcriber.transcribe(wav_path)
+    """The single call site for ASR, so every pipeline passes the session language."""
+    return transcriber.transcribe(wav_path, language=language)
 
 
 @lru_cache(maxsize=1)

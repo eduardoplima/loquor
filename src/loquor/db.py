@@ -172,11 +172,22 @@ CREATE TABLE IF NOT EXISTS turn_segments (
 """
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
+def open_connection(path: Path | str) -> sqlite3.Connection:
+    """A connection to an already-initialised database: pragmas only, no schema work.
+
+    The background analysis worker opens its own. Sharing the app's autocommit connection
+    across threads would let the worker's statements interleave with a request's."""
     # Single-user local app: endpoints run in a threadpool, SQLite serializes writes.
     conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")  # wait out the other connection's write
+    return conn
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    """Open the database, creating or upgrading its schema. Once per process."""
+    conn = open_connection(path)
     conn.executescript(SCHEMA)
     _migrate(conn)
     _rebuild_sessions_if_needed(conn, Path(path))

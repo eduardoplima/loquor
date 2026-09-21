@@ -179,3 +179,27 @@ def test_list_dialogue_sessions_returns_only_dialogue(db) -> None:  # type: igno
     sessions = list_dialogue_sessions(db)
     assert [s.id for s in sessions] == [first, second]
     assert {s.mode for s in sessions} == {"dialogue"}
+
+
+def test_open_connection_is_a_plain_second_connection(tmp_path: Path) -> None:
+    from loquor.db import open_connection
+
+    path = tmp_path / "loquor.db"
+    main = connect(path)
+    sid = create_session(main, "spontaneous", 250)
+
+    second = open_connection(path)
+    assert second.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert second.execute("PRAGMA busy_timeout").fetchone()[0] >= 1000
+    assert get_session(second, sid) is not None  # sees committed rows from the first
+    second.close()
+    main.close()
+
+
+def test_open_connection_does_not_create_or_migrate_a_schema(tmp_path: Path) -> None:
+    from loquor.db import open_connection
+
+    conn = open_connection(tmp_path / "empty.db")
+    tables = conn.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table'").fetchone()
+    assert tables[0] == 0
+    conn.close()

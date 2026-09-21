@@ -1,6 +1,7 @@
 import json
 import sqlite3
-import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
@@ -11,11 +12,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator, model_validator
 
 from loquor import db
+from loquor.analysis_queue import AnalysisQueue, ThreadAnalysisQueue
 from loquor.asr import Transcriber
-from loquor.audio.capture import verify_capture_settings
-from loquor.audio.normalize import normalize_to_analysis_wav
 from loquor.audio.syllable_nuclei import detect_syllable_nuclei
-from loquor.audio.vad import detect_intervals
+from loquor.ingest import ingest_recording
 from loquor.metrics.acoustic import (
     acoustic_articulation_rate,
     pause_stats,
@@ -161,15 +161,25 @@ def create_app(
     clause_annotator: ClauseAnnotator | None = None,
     pronunciation_assessor: PronunciationAssessor | None = None,
     french_pronunciation_assessor: PronunciationAssessor | None = None,
+    analysis_queue: AnalysisQueue | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
     recordings_dir = data_dir / "recordings"
     recordings_dir.mkdir(exist_ok=True)
 
-    app = FastAPI(title="loquor")
+    queue = analysis_queue if analysis_queue is not None else ThreadAnalysisQueue()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        queue.shutdown()  # let queued analysis finish before the database goes away
+        app.state.db.close()
+
+    app = FastAPI(title="loquor", lifespan=lifespan)
     app.state.db = db.connect(data_dir / "loquor.db")
     app.state.recordings_dir = recordings_dir
+    app.state.analysis_queue = queue
 
     def get_transcriber() -> Transcriber:
         nonlocal transcriber
@@ -311,49 +321,31 @@ def create_app(
                 status_code=409, detail="dialogue sessions record through the game routes"
             )
 
-        settings = json.loads(capture_meta)
-        verification = verify_capture_settings(settings)
-
-        stem = uuid.uuid4().hex
-        raw_path = recordings_dir / f"{stem}.raw.wav"
-        raw_path.write_bytes(audio.file.read())
-        norm = normalize_to_analysis_wav(raw_path, recordings_dir / f"{stem}.wav")
-
-        intervals = detect_intervals(norm.path)
-        nuclei = detect_syllable_nuclei(norm.path)
-
-        recording_id = db.create_recording(
-            conn,
-            session_id=session_id,
-            wav_path=str(norm.path),
-            sample_rate=norm.sample_rate,
-            duration_ms=norm.duration_ms,
-            capture_meta=json.dumps(
-                {"settings": settings, "verification": verification.__dict__}
-            ),
+        ingested = ingest_recording(
+            conn, recordings_dir, session_id, audio.file.read(), json.loads(capture_meta)
         )
-        db.replace_intervals(conn, recording_id, intervals)
-        db.replace_nuclei(conn, recording_id, nuclei)
+        recording_id, wav_path = ingested.recording_id, ingested.wav_path
+        verification = ingested.verification
+        db.replace_nuclei(conn, recording_id, detect_syllable_nuclei(wav_path))
 
-        session = db.get_session(conn, session_id)
-        assert session is not None
+        session = existing
         if session.mode == "read_aloud" and session.text_id is not None:
             text = db.get_text(conn, session.text_id)
             assert text is not None
             rows = analyze_reading(
-                norm.path, text.body, get_transcriber(), get_aligner(), session.language
+                wav_path, text.body, get_transcriber(), get_aligner(), session.language
             )
             db.replace_reading_words(conn, recording_id, rows)
         elif session.mode == "spontaneous":
             spoken = analyze_speaking(
-                norm.path, get_transcriber(), get_aligner(), get_annotator(), session.language
+                wav_path, get_transcriber(), get_aligner(), get_annotator(), session.language
             )
             db.replace_transcript_words(conn, recording_id, spoken)
 
         return {
             "id": recording_id,
-            "wav_path": str(norm.path),
-            "duration_ms": norm.duration_ms,
+            "wav_path": str(wav_path),
+            "duration_ms": ingested.duration_ms,
             "capture_verification": {"ok": verification.ok, "problems": verification.problems},
         }
 

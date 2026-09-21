@@ -1,19 +1,31 @@
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
 from loquor.modea.pipeline import ReadingWord
 from loquor.modeb.pipeline import SpokenWord
 from loquor.models import (
+    AnalysisStatus,
+    Character,
     DrillMode,
+    GameStatus,
     Interval,
     Language,
     Mode,
     PromptItem,
     Recording,
+    Scenario,
+    ScenarioSpec,
     Session,
     TextItem,
+    Turn,
+    TurnOutcome,
+    TurnSegment,
 )
 
 # One definition for fresh databases and for the rebuild of pre-dialogue ones. Game state
@@ -577,3 +589,229 @@ def get_latest_pronunciation_assessment(
         (recording_id,),
     ).fetchone()
     return json.loads(row[0]) if row else None
+
+
+# --- scenarios ---------------------------------------------------------------------------
+
+_SCENARIO_COLS = (
+    "id, title, language, setting, player_role, goal, characters_json, max_player_turns,"
+    " seed_key, created_at"
+)
+
+
+def _scenario(row: tuple[Any, ...]) -> Scenario:
+    sid, title, language, setting, role, goal, characters_json, max_turns, seed_key, created = row
+    characters = tuple(Character(**c) for c in json.loads(characters_json))
+    spec = ScenarioSpec(title, language, setting, role, goal, characters, max_turns)
+    return Scenario(sid, spec, seed_key, created)
+
+
+def create_scenario(
+    conn: sqlite3.Connection, spec: ScenarioSpec, seed_key: str | None = None
+) -> int:
+    """Insert a scenario and return its id. A seed that is already there is left alone and
+    its existing id returned, so seeding at every start is safe."""
+    if seed_key is not None:
+        row = conn.execute("SELECT id FROM scenarios WHERE seed_key = ?", (seed_key,)).fetchone()
+        if row:
+            return int(row[0])
+    cur = conn.execute(
+        "INSERT INTO scenarios (title, language, setting, player_role, goal, characters_json,"
+        " max_player_turns, seed_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            spec.title, spec.language, spec.setting, spec.player_role, spec.goal,
+            json.dumps([asdict(c) for c in spec.characters], ensure_ascii=False),
+            spec.max_player_turns, seed_key, _now(),
+        ),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def get_scenario(conn: sqlite3.Connection, scenario_id: int) -> Scenario | None:
+    row = conn.execute(
+        f"SELECT {_SCENARIO_COLS} FROM scenarios WHERE id = ?", (scenario_id,)
+    ).fetchone()
+    return _scenario(row) if row else None
+
+
+def list_scenarios(conn: sqlite3.Connection, language: Language | None = None) -> list[Scenario]:
+    query = f"SELECT {_SCENARIO_COLS} FROM scenarios"
+    params: tuple[object, ...] = ()
+    if language is not None:
+        query += " WHERE language = ?"
+        params = (language,)
+    return [_scenario(row) for row in conn.execute(query + " ORDER BY id", params).fetchall()]
+
+
+def delete_scenario(
+    conn: sqlite3.Connection, scenario_id: int
+) -> Literal["deleted", "missing", "seed"]:
+    """Shipped seeds stay. Sessions that played a deleted scenario keep their own snapshot of
+    it in config_snapshot, so they are detached rather than blocking the delete."""
+    row = conn.execute("SELECT seed_key FROM scenarios WHERE id = ?", (scenario_id,)).fetchone()
+    if row is None:
+        return "missing"
+    if row[0] is not None:
+        return "seed"
+    conn.execute("UPDATE sessions SET scenario_id = NULL WHERE scenario_id = ?", (scenario_id,))
+    conn.execute("DELETE FROM scenarios WHERE id = ?", (scenario_id,))
+    return "deleted"
+
+
+# --- game sessions and turns ---------------------------------------------------------------
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """The connection is in autocommit mode, where `with conn:` opens nothing. Rows that
+    must appear together (a GM turn and its segments) go through this."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def create_game_session(
+    conn: sqlite3.Connection,
+    scenario_id: int,
+    language: str,
+    pause_threshold_ms: int,
+    config_snapshot: str,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO sessions (mode, pause_threshold_ms, created_at, config_snapshot, language,"
+        " scenario_id, game_status) VALUES ('dialogue', ?, ?, ?, ?, ?, 'ongoing')",
+        (pause_threshold_ms, _now(), config_snapshot, language, scenario_id),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def set_game_status(conn: sqlite3.Connection, session_id: int, status: GameStatus) -> None:
+    conn.execute(
+        "UPDATE sessions SET game_status = ? WHERE id = ? AND mode = 'dialogue'",
+        (status, session_id),
+    )
+
+
+_TURN_COLS = (
+    "id, session_id, turn_index, speaker_kind, created_at, recording_id, outcome, text,"
+    " asr_words_json, analysis_status, analysis_error, pre_record_gap_ms, replay_count,"
+    " scene_status, gm_raw_json"
+)
+_SEGMENT_COLS = "id, turn_id, segment_index, speaker, text, voice, audio_path, duration_ms"
+
+
+def _next_turn_index(conn: sqlite3.Connection, session_id: int) -> int:
+    row = conn.execute(
+        "SELECT COALESCE(MAX(turn_index), -1) + 1 FROM turns WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return int(row[0])
+
+
+def create_gm_turn(
+    conn: sqlite3.Connection,
+    session_id: int,
+    scene_status: str,
+    gm_raw_json: str,
+    segments: list[tuple[str, str, str]],
+) -> int:
+    """A GM turn and its (speaker, text, voice) segments, together or not at all."""
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO turns (session_id, turn_index, speaker_kind, created_at, scene_status,"
+            " gm_raw_json) VALUES (?, ?, 'gm', ?, ?, ?)",
+            (session_id, _next_turn_index(conn, session_id), _now(), scene_status, gm_raw_json),
+        )
+        turn_id = cur.lastrowid
+        assert turn_id is not None
+        conn.executemany(
+            "INSERT INTO turn_segments (turn_id, segment_index, speaker, text, voice)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [(turn_id, i, *segment) for i, segment in enumerate(segments)],
+        )
+    return turn_id
+
+
+def create_player_turn(
+    conn: sqlite3.Connection,
+    session_id: int,
+    recording_id: int,
+    outcome: TurnOutcome,
+    text: str | None,
+    asr_words_json: str | None,
+    analysis_status: AnalysisStatus,
+    pre_record_gap_ms: int | None,
+    replay_count: int,
+) -> int:
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO turns (session_id, turn_index, speaker_kind, created_at, recording_id,"
+            " outcome, text, asr_words_json, analysis_status, pre_record_gap_ms, replay_count)"
+            " VALUES (?, ?, 'player', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, _next_turn_index(conn, session_id), _now(), recording_id, outcome, text,
+             asr_words_json, analysis_status, pre_record_gap_ms, replay_count),
+        )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def get_turn(conn: sqlite3.Connection, turn_id: int) -> Turn | None:
+    row = conn.execute(f"SELECT {_TURN_COLS} FROM turns WHERE id = ?", (turn_id,)).fetchone()
+    return Turn(*row) if row else None
+
+
+def list_turns(conn: sqlite3.Connection, session_id: int) -> list[Turn]:
+    rows = conn.execute(
+        f"SELECT {_TURN_COLS} FROM turns WHERE session_id = ? ORDER BY turn_index", (session_id,)
+    ).fetchall()
+    return [Turn(*row) for row in rows]
+
+
+def list_turns_by_analysis_status(
+    conn: sqlite3.Connection, statuses: tuple[AnalysisStatus, ...], session_id: int | None = None
+) -> list[Turn]:
+    marks = ", ".join("?" for _ in statuses)
+    query = f"SELECT {_TURN_COLS} FROM turns WHERE analysis_status IN ({marks})"
+    params: tuple[object, ...] = statuses
+    if session_id is not None:
+        query += " AND session_id = ?"
+        params = (*statuses, session_id)
+    return [Turn(*row) for row in conn.execute(query + " ORDER BY id", params).fetchall()]
+
+
+def set_turn_analysis(
+    conn: sqlite3.Connection, turn_id: int, status: AnalysisStatus, error: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE turns SET analysis_status = ?, analysis_error = ? WHERE id = ?",
+        (status, error, turn_id),
+    )
+
+
+def list_segments(conn: sqlite3.Connection, turn_id: int) -> list[TurnSegment]:
+    rows = conn.execute(
+        f"SELECT {_SEGMENT_COLS} FROM turn_segments WHERE turn_id = ? ORDER BY segment_index",
+        (turn_id,),
+    ).fetchall()
+    return [TurnSegment(*row) for row in rows]
+
+
+def get_segment(conn: sqlite3.Connection, segment_id: int) -> TurnSegment | None:
+    row = conn.execute(
+        f"SELECT {_SEGMENT_COLS} FROM turn_segments WHERE id = ?", (segment_id,)
+    ).fetchone()
+    return TurnSegment(*row) if row else None
+
+
+def set_segment_audio(
+    conn: sqlite3.Connection, segment_id: int, audio_path: str, duration_ms: int
+) -> None:
+    conn.execute(
+        "UPDATE turn_segments SET audio_path = ?, duration_ms = ? WHERE id = ?",
+        (audio_path, duration_ms, segment_id),
+    )

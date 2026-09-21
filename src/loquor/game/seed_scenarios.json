@@ -1,0 +1,54 @@
+[
+  {
+    "seed_key": "harbour-permit",
+    "title": "The harbour permit",
+    "language": "en",
+    "setting": "A cramped harbour office in a small port town, late on a rainy night. The last cargo ship of the week leaves in under an hour. A single lamp, a stack of forms, a stamp on the desk.",
+    "player_role": "A courier who was paid in advance to get one sealed crate onto tonight's ship. You do not know what is inside, and you have lost the captain's letter that the office normally requires.",
+    "goal": "Persuade the clerk to stamp the export permit tonight without the captain's letter, without lying about what you know.",
+    "characters": [
+      {"id": "clerk", "name": "Maren", "description": "The night clerk. Tired, exact, follows the rules, but fair to people who are honest with her. Dislikes being rushed.", "voice_slot": "female_1"},
+      {"id": "dockhand", "name": "Tobias", "description": "A friendly, talkative dockhand sheltering from the rain. Knows everyone's business and likes to help, sometimes unhelpfully.", "voice_slot": "male_1"}
+    ],
+    "max_player_turns": 14
+  },
+  {
+    "seed_key": "flat-viewing",
+    "title": "The last flat in the building",
+    "language": "en",
+    "setting": "A bright but slightly shabby two-room flat on the fourth floor of an old building, on a Saturday morning. Two other people are waiting on the stairs to see it after you.",
+    "player_role": "Someone who has just moved to the city for a new job and needs a place within two weeks. Your budget is a little below the asking rent, and you have a small, quiet dog.",
+    "goal": "Leave with the landlord's agreement to rent you the flat, at a rent you can afford, with the dog allowed.",
+    "characters": [
+      {"id": "landlord", "name": "Mr Okafor", "description": "The owner. Polite, practical, has had bad tenants before. Cares more about reliability than about the last few pounds of rent.", "voice_slot": "male_2"},
+      {"id": "neighbour", "name": "Dilys", "description": "The elderly neighbour from across the landing, curious and direct. Her opinion matters to the landlord. She is wary of noise.", "voice_slot": "female_2"}
+    ],
+    "max_player_turns": 14
+  },
+  {
+    "seed_key": "night-train",
+    "title": "Wrong carriage on the night train",
+    "language": "en",
+    "setting": "A sleeper train crossing the mountains after midnight. The corridor lights are dimmed. The train has just split in two at a junction, and the two halves are going to different cities.",
+    "player_role": "A traveller who has woken up to discover you may be in the half of the train going to the wrong city. Your ticket, your bag and your phone charger are in a compartment you can no longer find.",
+    "goal": "Find out where this carriage is really going and work out, with the people around you, a realistic way to reach your destination by tomorrow noon.",
+    "characters": [
+      {"id": "conductor", "name": "Ilse", "description": "The night conductor. Calm, efficient, has dealt with this exact problem many times. Helpful if you are clear about what you need.", "voice_slot": "female_1"},
+      {"id": "passenger", "name": "Rafael", "description": "A sleepless student in the corridor with a paper timetable and strong opinions about connections. Generous, a little scattered.", "voice_slot": "male_1"}
+    ],
+    "max_player_turns": 12
+  },
+  {
+    "seed_key": "marche-du-samedi",
+    "title": "Le marché du samedi",
+    "language": "fr",
+    "setting": "Un marché en plein air dans une petite ville, un samedi matin d'automne. Il reste une heure avant la fermeture. Les étals sont à moitié vides et les marchands commencent à ranger.",
+    "player_role": "Vous recevez six amis à dîner ce soir et vous n'avez encore rien acheté. Vous avez un budget limité, et l'un de vos invités ne mange ni viande ni poisson.",
+    "goal": "Repartir avec de quoi préparer un repas complet pour sept personnes, dans votre budget, en obtenant des conseils et si possible un bon prix.",
+    "characters": [
+      {"id": "maraichere", "name": "Solange", "description": "Maraîchère depuis trente ans. Chaleureuse, bavarde, fière de ses légumes. Elle aime donner des idées de recettes et n'aime pas qu'on marchande trop durement.", "voice_slot": "female_1"},
+      {"id": "fromager", "name": "Étienne", "description": "Fromager un peu bourru, pressé de ranger, mais qui s'adoucit quand on s'intéresse vraiment à ses produits.", "voice_slot": "male_1"}
+    ],
+    "max_player_turns": 12
+  }
+]

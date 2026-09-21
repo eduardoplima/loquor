@@ -1,12 +1,11 @@
 import json
-import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator, model_validator
@@ -15,6 +14,11 @@ from loquor import db
 from loquor.analysis_queue import AnalysisQueue, ThreadAnalysisQueue
 from loquor.asr import Transcriber
 from loquor.audio.syllable_nuclei import detect_syllable_nuclei
+from loquor.game.gm import GameMaster, NoGameMaster
+from loquor.game.routes import build_router
+from loquor.game.scenarios import seed_scenarios
+from loquor.game.service import GameService
+from loquor.game.tts import EspeakSynthesizer, SpeechSynthesizer
 from loquor.ingest import ingest_recording
 from loquor.metrics.acoustic import (
     acoustic_articulation_rate,
@@ -41,6 +45,7 @@ from loquor.modeb.clauses import boundary_gaps, classify_pauses
 from loquor.modeb.pipeline import SpokenWord, analyze_speaking
 from loquor.models import DrillMode, Interval, Language
 from loquor.pronunciation.models import AssessmentResult, PronunciationAssessor
+from loquor.web import Conn
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
 
@@ -81,14 +86,6 @@ class PronunciationRequest(BaseModel):
     """Optional reviewed transcript; defaults to the stored ASR transcript."""
 
     transcript: str | None = None
-
-
-def _conn(request: Request) -> sqlite3.Connection:
-    conn: sqlite3.Connection = request.app.state.db
-    return conn
-
-
-Conn = Annotated[sqlite3.Connection, Depends(_conn)]
 
 
 ACOUSTIC_FILLER_MIN_MS = 150
@@ -162,11 +159,15 @@ def create_app(
     pronunciation_assessor: PronunciationAssessor | None = None,
     french_pronunciation_assessor: PronunciationAssessor | None = None,
     analysis_queue: AnalysisQueue | None = None,
+    game_master: GameMaster | None = None,
+    synthesizer: SpeechSynthesizer | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
     recordings_dir = data_dir / "recordings"
     recordings_dir.mkdir(exist_ok=True)
+    speech_dir = data_dir / "speech"  # synthesised game lines, cached per segment
+    speech_dir.mkdir(exist_ok=True)
 
     queue = analysis_queue if analysis_queue is not None else ThreadAnalysisQueue()
 
@@ -180,6 +181,7 @@ def create_app(
     app.state.db = db.connect(data_dir / "loquor.db")
     app.state.recordings_dir = recordings_dir
     app.state.analysis_queue = queue
+    seed_scenarios(app.state.db)
 
     def get_transcriber() -> Transcriber:
         nonlocal transcriber
@@ -212,6 +214,32 @@ def create_app(
 
             pronunciation_assessor = LocalPronunciationAssessor()
         return pronunciation_assessor
+
+    def get_game_master() -> GameMaster:
+        nonlocal game_master
+        if game_master is None:
+            game_master = NoGameMaster()
+        return game_master
+
+    def get_synthesizer() -> SpeechSynthesizer:
+        nonlocal synthesizer
+        if synthesizer is None:
+            synthesizer = EspeakSynthesizer()
+        return synthesizer
+
+    game = GameService(
+        db_path=data_dir / "loquor.db",
+        recordings_dir=recordings_dir,
+        speech_dir=speech_dir,
+        queue=queue,
+        get_gm=get_game_master,
+        get_tts=get_synthesizer,
+        get_transcriber=get_transcriber,
+        get_aligner=get_aligner,
+        get_annotator=get_annotator,
+    )
+    game.requeue_unfinished(app.state.db)  # turns a previous process left unanalysed
+    app.include_router(build_router(game))
 
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:

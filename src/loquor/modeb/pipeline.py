@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from loquor.asr import Transcriber
+from loquor.asr import Transcriber, transcribe_words
 from loquor.modea.align import ReferenceAligner
 from loquor.modeb.clause_engines import ClauseAnnotator
 from loquor.modeb.syllables import SyllableMethod, count_syllables
@@ -26,10 +26,11 @@ def analyze_speaking(
     transcriber: Transcriber,
     aligner: ReferenceAligner,
     annotator: ClauseAnnotator,
+    language: str = "en",
 ) -> list[SpokenWord]:
     """Transcribe; attach CTC-aligned timings (fallback: ASR timing), syllables, and
     clause evidence (restored punctuation + parser clause starts) per word."""
-    transcript = transcriber.transcribe(wav_path)
+    transcript = transcribe_words(transcriber, wav_path, language)
     texts = [w.text for w in transcript]
     spans = aligner.align(wav_path, texts)
     annotation = annotator.annotate(texts)

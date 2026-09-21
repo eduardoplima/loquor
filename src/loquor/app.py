@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -39,7 +39,8 @@ from loquor.modea.pipeline import analyze_reading, reading_accuracy
 from loquor.modeb.clause_engines import ClauseAnnotator
 from loquor.modeb.clauses import boundary_gaps, classify_pauses
 from loquor.modeb.pipeline import SpokenWord, analyze_speaking
-from loquor.models import Interval, Mode
+from loquor.models import Interval, Language, Mode
+from loquor.pronunciation.models import AssessmentResult, PronunciationAssessor
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
 
@@ -48,6 +49,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 class SessionCreate(BaseModel):
     mode: Mode
+    language: Language = "en"
     pause_threshold_ms: int = DEFAULT_PAUSE_THRESHOLD_MS
     text_id: int | None = None
     prompt_id: int | None = None
@@ -65,6 +67,7 @@ class TextCreate(BaseModel):
     title: str
     body: str
     difficulty: str | None = None
+    language: Language = "en"
 
     @field_validator("title", "body")
     @classmethod
@@ -72,6 +75,12 @@ class TextCreate(BaseModel):
         if not v.strip():
             raise ValueError("must not be blank")
         return v.strip()
+
+
+class PronunciationRequest(BaseModel):
+    """Optional reviewed transcript; defaults to the stored ASR transcript."""
+
+    transcript: str | None = None
 
 
 def _conn(request: Request) -> sqlite3.Connection:
@@ -150,6 +159,8 @@ def create_app(
     transcriber: Transcriber | None = None,
     aligner: ReferenceAligner | None = None,
     clause_annotator: ClauseAnnotator | None = None,
+    pronunciation_assessor: PronunciationAssessor | None = None,
+    french_pronunciation_assessor: PronunciationAssessor | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -178,41 +189,85 @@ def create_app(
             clause_annotator = _default_annotator()
         return clause_annotator
 
+    def get_pronunciation_assessor(language: str) -> PronunciationAssessor:
+        nonlocal pronunciation_assessor, french_pronunciation_assessor
+        if language == "fr":
+            if french_pronunciation_assessor is None:
+                from loquor.pronunciation.french import FrenchPronunciationAssessor
+
+                french_pronunciation_assessor = FrenchPronunciationAssessor()
+            return french_pronunciation_assessor
+        if pronunciation_assessor is None:
+            from loquor.pronunciation.engine import LocalPronunciationAssessor
+
+            pronunciation_assessor = LocalPronunciationAssessor()
+        return pronunciation_assessor
+
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:
-        if body.text_id is not None and db.get_text(conn, body.text_id) is None:
-            raise HTTPException(status_code=404, detail="text not found")
-        if body.prompt_id is not None and db.get_prompt(conn, body.prompt_id) is None:
-            raise HTTPException(status_code=404, detail="prompt not found")
+        if body.text_id is not None:
+            text = db.get_text(conn, body.text_id)
+            if text is None:
+                raise HTTPException(status_code=404, detail="text not found")
+            if text.language != body.language:
+                raise HTTPException(status_code=422, detail="text language does not match session")
+        if body.prompt_id is not None:
+            prompt = db.get_prompt(conn, body.prompt_id)
+            if prompt is None:
+                raise HTTPException(status_code=404, detail="prompt not found")
+            if prompt.language != body.language:
+                raise HTTPException(
+                    status_code=422, detail="prompt language does not match session"
+                )
         session_id = db.create_session(
             conn,
             body.mode,
             body.pause_threshold_ms,
             text_id=body.text_id,
             prompt_id=body.prompt_id,
+            language=body.language,
         )
-        return {"id": session_id, "mode": body.mode}
+        return {"id": session_id, "mode": body.mode, "language": body.language}
 
     @app.get("/api/sessions")
     def list_sessions(conn: Conn) -> list[dict[str, object]]:
-        return [
-            {
-                "id": s.id,
-                "mode": s.mode,
-                "pause_threshold_ms": s.pause_threshold_ms,
-                "created_at": s.created_at,
-            }
-            for s in db.list_sessions(conn)
-        ]
+        rows: list[dict[str, object]] = []
+        for session in db.list_sessions(conn):
+            recording = db.get_latest_recording_for_session(conn, session.id)
+            rows.append({
+                "id": session.id,
+                "mode": session.mode,
+                "language": session.language,
+                "pause_threshold_ms": session.pause_threshold_ms,
+                "created_at": session.created_at,
+                "recording_id": recording.id if recording else None,
+            })
+        return rows
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session_detail(session_id: int, conn: Conn) -> dict[str, object]:
+        session = db.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        recording = db.get_latest_recording_for_session(conn, session_id)
+        return {
+            "id": session.id,
+            "mode": session.mode,
+            "language": session.language,
+            "pause_threshold_ms": session.pause_threshold_ms,
+            "created_at": session.created_at,
+            "recording_id": recording.id if recording else None,
+            "duration_ms": recording.duration_ms if recording else None,
+        }
 
     @app.post("/api/texts", status_code=201)
     def create_text(body: TextCreate, conn: Conn) -> dict[str, object]:
-        text_id = db.create_text(conn, body.title, body.body, body.difficulty)
+        text_id = db.create_text(conn, body.title, body.body, body.difficulty, body.language)
         return {"id": text_id}
 
     @app.get("/api/texts")
-    def list_texts(conn: Conn) -> list[dict[str, object]]:
-        return [t.__dict__ for t in db.list_texts(conn)]
+    def list_texts(conn: Conn, language: Language | None = None) -> list[dict[str, object]]:
+        return [t.__dict__ for t in db.list_texts(conn, language)]
 
     @app.get("/api/texts/{text_id}")
     def get_text(text_id: int, conn: Conn) -> dict[str, object]:
@@ -228,12 +283,12 @@ def create_app(
 
     @app.post("/api/prompts", status_code=201)
     def create_prompt(body: TextCreate, conn: Conn) -> dict[str, object]:
-        prompt_id = db.create_prompt(conn, body.title, body.body, body.difficulty)
+        prompt_id = db.create_prompt(conn, body.title, body.body, body.difficulty, body.language)
         return {"id": prompt_id}
 
     @app.get("/api/prompts")
-    def list_prompts(conn: Conn) -> list[dict[str, object]]:
-        return [p.__dict__ for p in db.list_prompts(conn)]
+    def list_prompts(conn: Conn, language: Language | None = None) -> list[dict[str, object]]:
+        return [p.__dict__ for p in db.list_prompts(conn, language)]
 
     @app.delete("/api/prompts/{prompt_id}", status_code=204)
     def delete_prompt(prompt_id: int, conn: Conn) -> None:
@@ -279,11 +334,13 @@ def create_app(
         if session.mode == "read_aloud" and session.text_id is not None:
             text = db.get_text(conn, session.text_id)
             assert text is not None
-            rows = analyze_reading(norm.path, text.body, get_transcriber(), get_aligner())
+            rows = analyze_reading(
+                norm.path, text.body, get_transcriber(), get_aligner(), session.language
+            )
             db.replace_reading_words(conn, recording_id, rows)
         elif session.mode == "spontaneous":
             spoken = analyze_speaking(
-                norm.path, get_transcriber(), get_aligner(), get_annotator()
+                norm.path, get_transcriber(), get_aligner(), get_annotator(), session.language
             )
             db.replace_transcript_words(conn, recording_id, spoken)
 
@@ -293,6 +350,19 @@ def create_app(
             "duration_ms": norm.duration_ms,
             "capture_verification": {"ok": verification.ok, "problems": verification.problems},
         }
+
+    @app.get("/api/recordings/{recording_id}/audio/clip")
+    def recording_clip(recording_id: int, start_ms: int, end_ms: int, conn: Conn) -> Response:
+        from loquor.pronunciation.clips import wav_clip
+
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        try:
+            return Response(wav_clip(Path(recording.wav_path), start_ms, end_ms),
+                            media_type="audio/wav")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/recordings/{recording_id}/audio")
     def recording_audio(recording_id: int, conn: Conn) -> FileResponse:
@@ -399,6 +469,82 @@ def create_app(
             "threshold_ms": threshold,
             "duration_ms": recording.duration_ms,
         }
+
+    @app.get("/api/pronunciation/reference")
+    def word_reference(word: str, language: Language = "en") -> Response:
+        from loquor.pronunciation.playback import pronounce_word
+
+        try:
+            audio = pronounce_word(word, language)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return Response(audio, media_type="audio/wav")
+
+    @app.post("/api/recordings/{recording_id}/pronunciation")
+    def recording_pronunciation(
+        recording_id: int,
+        conn: Conn,
+        body: PronunciationRequest | None = None,
+    ) -> dict[str, object]:
+        """Assess word/phoneme pronunciation for a spontaneous recording.
+
+        This is deliberately explicit and separate from fluency analysis: the local
+        scorer is experimental and can take considerably longer on first use.
+        """
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        session = db.get_session(conn, recording.session_id)
+        assert session is not None
+        if session.mode != "spontaneous":
+            raise HTTPException(
+                status_code=409,
+                detail="pronunciation assessment currently supports spontaneous sessions",
+            )
+        words = db.get_transcript_words(conn, recording_id)
+        transcript = body.transcript.strip() if body and body.transcript else " ".join(
+            w.text for w in words
+        )
+        if not transcript:
+            raise HTTPException(status_code=422, detail="a transcript is required")
+        from loquor.pronunciation.models import ModelsUnavailable
+        from loquor.pronunciation.segmented import AssessmentError, assess_recording
+
+        try:
+            result = assess_recording(get_pronunciation_assessor(session.language),
+                                      Path(recording.wav_path), transcript, words, session.language)
+        except AssessmentError as exc:
+            raise HTTPException(status_code=422,
+                                detail={"code": exc.code, "message": str(exc)}) from exc
+        except ModelsUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "models_unavailable",
+                                                       "message": str(exc)}) from exc
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=422, detail={"code": "processing_failed",
+                                                       "message": str(exc)}) from exc
+        from loquor.pronunciation.clips import attach_playback, wav_duration_ms
+
+        attach_playback(result, words, wav_duration_ms(Path(recording.wav_path)))
+        payload = result.model_dump()
+        db.save_pronunciation_assessment(conn, recording_id, payload)
+        return payload
+
+    @app.get("/api/recordings/{recording_id}/pronunciation")
+    def get_recording_pronunciation(recording_id: int, conn: Conn) -> dict[str, object]:
+        recording = db.get_recording(conn, recording_id)
+        if recording is None:
+            raise HTTPException(status_code=404, detail="recording not found")
+        result = db.get_latest_pronunciation_assessment(conn, recording_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="pronunciation assessment not found")
+        from loquor.pronunciation.clips import attach_playback, wav_duration_ms
+
+        assessment = AssessmentResult.model_validate(result)
+        attach_playback(assessment, db.get_transcript_words(conn, recording_id),
+                        wav_duration_ms(Path(recording.wav_path)))
+        return assessment.model_dump()
 
     @app.get("/api/trends/{mode}")
     def trends(mode: Mode, conn: Conn, threshold_ms: int | None = None) -> dict[str, object]:

@@ -1,10 +1,11 @@
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 from loquor.modea.pipeline import ReadingWord
 from loquor.modeb.pipeline import SpokenWord
-from loquor.models import Interval, Mode, PromptItem, Recording, Session, TextItem
+from loquor.models import Interval, Language, Mode, PromptItem, Recording, Session, TextItem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     config_snapshot TEXT,
     text_id INTEGER REFERENCES texts(id),
     prompt_id INTEGER REFERENCES prompts(id),
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'fr')),
     CHECK (text_id IS NULL OR mode = 'read_aloud'),
     CHECK (prompt_id IS NULL OR mode = 'spontaneous')
 );
@@ -63,7 +65,8 @@ CREATE TABLE IF NOT EXISTS texts (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     difficulty TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'fr'))
 );
 
 CREATE TABLE IF NOT EXISTS prompts (
@@ -71,7 +74,8 @@ CREATE TABLE IF NOT EXISTS prompts (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     difficulty TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'fr'))
 );
 
 CREATE TABLE IF NOT EXISTS transcript_words (
@@ -87,6 +91,17 @@ CREATE TABLE IF NOT EXISTS transcript_words (
     is_clause_start INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_transcript_words_recording ON transcript_words(recording_id);
+
+CREATE TABLE IF NOT EXISTS pronunciation_assessments (
+    id INTEGER PRIMARY KEY,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id),
+    created_at TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    transcript TEXT NOT NULL,
+    result_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pronunciation_assessments_recording
+    ON pronunciation_assessments(recording_id, id DESC);
 """
 
 
@@ -111,6 +126,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE transcript_words ADD COLUMN is_clause_start INTEGER NOT NULL DEFAULT 0"
         )
+    for table in ("sessions", "texts", "prompts"):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if "language" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
 
 
 def _now() -> str:
@@ -124,18 +143,21 @@ def create_session(
     config_snapshot: str | None = None,
     text_id: int | None = None,
     prompt_id: int | None = None,
+    language: str = "en",
 ) -> int:
     cur = conn.execute(
         "INSERT INTO sessions"
-        " (mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (mode, pause_threshold_ms, _now(), config_snapshot, text_id, prompt_id),
+        " (mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id, language)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (mode, pause_threshold_ms, _now(), config_snapshot, text_id, prompt_id, language),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
 
 
-_SESSION_COLS = "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id"
+_SESSION_COLS = (
+    "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id, language"
+)
 
 
 def get_session(conn: sqlite3.Connection, session_id: int) -> Session | None:
@@ -168,11 +190,12 @@ def create_recording(
 
 
 def create_text(
-    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None
+    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None,
+    language: str = "en",
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO texts (title, body, difficulty, created_at) VALUES (?, ?, ?, ?)",
-        (title, body, difficulty, _now()),
+        "INSERT INTO texts (title, body, difficulty, created_at, language) VALUES (?, ?, ?, ?, ?)",
+        (title, body, difficulty, _now(), language),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
@@ -180,15 +203,19 @@ def create_text(
 
 def get_text(conn: sqlite3.Connection, text_id: int) -> TextItem | None:
     row = conn.execute(
-        "SELECT id, title, body, difficulty, created_at FROM texts WHERE id = ?", (text_id,)
+        "SELECT id, title, body, difficulty, created_at, language FROM texts WHERE id = ?",
+        (text_id,),
     ).fetchone()
     return TextItem(*row) if row else None
 
 
-def list_texts(conn: sqlite3.Connection) -> list[TextItem]:
-    rows = conn.execute(
-        "SELECT id, title, body, difficulty, created_at FROM texts ORDER BY id"
-    ).fetchall()
+def list_texts(conn: sqlite3.Connection, language: Language | None = None) -> list[TextItem]:
+    query = "SELECT id, title, body, difficulty, created_at, language FROM texts"
+    params: tuple[object, ...] = ()
+    if language is not None:
+        query += " WHERE language = ?"
+        params = (language,)
+    rows = conn.execute(query + " ORDER BY id", params).fetchall()
     return [TextItem(*row) for row in rows]
 
 
@@ -198,11 +225,13 @@ def delete_text(conn: sqlite3.Connection, text_id: int) -> bool:
 
 
 def create_prompt(
-    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None
+    conn: sqlite3.Connection, title: str, body: str, difficulty: str | None,
+    language: str = "en",
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO prompts (title, body, difficulty, created_at) VALUES (?, ?, ?, ?)",
-        (title, body, difficulty, _now()),
+        "INSERT INTO prompts"
+        " (title, body, difficulty, created_at, language) VALUES (?, ?, ?, ?, ?)",
+        (title, body, difficulty, _now(), language),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
@@ -210,15 +239,19 @@ def create_prompt(
 
 def get_prompt(conn: sqlite3.Connection, prompt_id: int) -> PromptItem | None:
     row = conn.execute(
-        "SELECT id, title, body, difficulty, created_at FROM prompts WHERE id = ?", (prompt_id,)
+        "SELECT id, title, body, difficulty, created_at, language FROM prompts WHERE id = ?",
+        (prompt_id,),
     ).fetchone()
     return PromptItem(*row) if row else None
 
 
-def list_prompts(conn: sqlite3.Connection) -> list[PromptItem]:
-    rows = conn.execute(
-        "SELECT id, title, body, difficulty, created_at FROM prompts ORDER BY id"
-    ).fetchall()
+def list_prompts(conn: sqlite3.Connection, language: Language | None = None) -> list[PromptItem]:
+    query = "SELECT id, title, body, difficulty, created_at, language FROM prompts"
+    params: tuple[object, ...] = ()
+    if language is not None:
+        query += " WHERE language = ?"
+        params = (language,)
+    rows = conn.execute(query + " ORDER BY id", params).fetchall()
     return [PromptItem(*row) for row in rows]
 
 
@@ -364,3 +397,44 @@ def get_recording(conn: sqlite3.Connection, recording_id: int) -> Recording | No
         (recording_id,),
     ).fetchone()
     return Recording(*row) if row else None
+
+
+def get_latest_recording_for_session(
+    conn: sqlite3.Connection, session_id: int
+) -> Recording | None:
+    row = conn.execute(
+        "SELECT id, session_id, wav_path, sample_rate, duration_ms, capture_meta "
+        "FROM recordings WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    ).fetchone()
+    return Recording(*row) if row else None
+
+
+def save_pronunciation_assessment(
+    conn: sqlite3.Connection, recording_id: int, result: dict[str, object]
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO pronunciation_assessments"
+        " (recording_id, created_at, model_version, transcript, result_json)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (
+            recording_id,
+            _now(),
+            str(result["model_version"]),
+            str(result["transcript"]),
+            json.dumps(result, ensure_ascii=False),
+        ),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def get_latest_pronunciation_assessment(
+    conn: sqlite3.Connection, recording_id: int
+) -> dict[str, object] | None:
+    row = conn.execute(
+        "SELECT result_json FROM pronunciation_assessments "
+        "WHERE recording_id = ? ORDER BY id DESC LIMIT 1",
+        (recording_id,),
+    ).fetchone()
+    return json.loads(row[0]) if row else None

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from fakes import FakeAligner, FakeAnnotator, FakeTranscriber
+from fakes import FakeAligner, FakeAnnotator, FakePronunciationAssessor, FakeTranscriber
 from fastapi.testclient import TestClient
 
 from loquor.app import create_app
@@ -32,6 +32,7 @@ def client(tmp_path: Path):  # type: ignore[no-untyped-def]
         transcriber=FakeTranscriber(words),
         aligner=FakeAligner([(s, e, 0.9) for _, s, e in words]),
         clause_annotator=FakeAnnotator(),
+        pronunciation_assessor=FakePronunciationAssessor(),
     )
     with TestClient(app) as c:
         yield c
@@ -72,6 +73,30 @@ class TestPromptLibrary:
 
 
 class TestSpeakingAnalysis:
+    def test_session_detail_contains_recording_for_navigation(self, client: TestClient) -> None:
+        rec_id = _upload_spontaneous(client)
+        # The recording id is distinct from the session id; resolve it through the list.
+        row = next(s for s in client.get("/api/sessions").json() if s["recording_id"] == rec_id)
+        detail = client.get(f"/api/sessions/{row['id']}")
+        assert detail.status_code == 200
+        assert detail.json()["recording_id"] == rec_id
+
+    def test_pronunciation_endpoint_is_explicit_and_word_level(self, client: TestClient) -> None:
+        rec_id = _upload_spontaneous(client)
+        response = client.post(f"/api/recordings/{rec_id}/pronunciation")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["calibration"] == "experimental"
+        assert body["words"][0]["word"] == "I"
+        assert body["words"][0]["score"] == 84.0
+        saved = client.get(f"/api/recordings/{rec_id}/pronunciation")
+        assert saved.status_code == 200
+        assert saved.json() == body
+
+    def test_pronunciation_get_is_empty_before_scoring(self, client: TestClient) -> None:
+        rec_id = _upload_spontaneous(client)
+        assert client.get(f"/api/recordings/{rec_id}/pronunciation").status_code == 404
+
     def test_upload_produces_speaking_analysis(self, client: TestClient) -> None:
         rec_id = _upload_spontaneous(client)
         body = client.get(f"/api/recordings/{rec_id}/speaking").json()
@@ -155,3 +180,35 @@ class TestPauseLocations:
         assert b["end_clause_pause_rate_per_min"] > 0
         assert "pooled" not in b  # there is no combined number
         assert b["caveat"]
+
+
+def test_french_pronunciation_routes_and_persists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from loquor.pronunciation.french import FrenchPronunciationAssessor
+
+    assessor = FrenchPronunciationAssessor(tmp_path)
+    monkeypatch.setattr("loquor.pronunciation.french.reference_phones", lambda _: ["a", "m", "i"])
+    monkeypatch.setattr(assessor, "_recognize", lambda _: "ami")
+    app = create_app(
+        tmp_path,
+        transcriber=FakeTranscriber([("ami", 350, 800)]),
+        aligner=FakeAligner([(350, 800, .9)]),
+        clause_annotator=FakeAnnotator(),
+        pronunciation_assessor=FakePronunciationAssessor(),
+        french_pronunciation_assessor=assessor,
+    )
+    with TestClient(app) as client:
+        rec_id = _upload_spontaneous(client)
+        # Set the stored language independently of the upload transcription fake.
+        app.state.db.execute("UPDATE sessions SET language = 'fr'")
+        app.state.db.commit()
+        response = client.post(f"/api/recordings/{rec_id}/pronunciation",
+                               json={"transcript": "ami"})
+        assert response.status_code == 200
+        result = response.json()
+        assert result["target_accent"] == "fr-FR"
+        assert result["score_kind"] == "phoneme_similarity"
+        assert result["words"][0]["expected_phones"] == ["a", "m", "i"]
+        assert client.get(f"/api/recordings/{rec_id}/pronunciation").json() == result
+        assert client.get("/api/sessions/1").json()["language"] == "fr"

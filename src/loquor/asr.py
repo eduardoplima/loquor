@@ -22,7 +22,17 @@ class TranscriptWord:
 
 
 class Transcriber(Protocol):
-    def transcribe(self, wav_path: Path) -> list[TranscriptWord]: ...
+    def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]: ...
+
+
+def transcribe_words(
+    transcriber: Transcriber, wav_path: Path, language: str = "en"
+) -> list[TranscriptWord]:
+    """Call language-aware transcribers while keeping custom engines compatible."""
+    try:
+        return transcriber.transcribe(wav_path, language=language)
+    except TypeError:
+        return transcriber.transcribe(wav_path)
 
 
 @lru_cache(maxsize=1)
@@ -36,9 +46,10 @@ def _model() -> Any:
 
 
 class CrisperWhisperTranscriber:
-    def transcribe(self, wav_path: Path) -> list[TranscriptWord]:
+    def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]:
         result = _model().transcribe(
             str(wav_path),
+            language=language,
             word_timestamps=True,
             hallucination_mitigation=False,
         )

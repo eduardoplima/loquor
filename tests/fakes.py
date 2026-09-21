@@ -4,6 +4,8 @@ from pathlib import Path
 
 from loquor.asr import TranscriptWord
 from loquor.modea.align import AlignmentSpan
+from loquor.pronunciation.models import AssessmentResult, WordAssessment
+from loquor.pronunciation.words import assessment_words
 
 
 class FakeTranscriber:
@@ -38,3 +40,20 @@ class FakeAnnotator:
         if labels:
             labels[-1] = "."
         return ClauseAnnotation(punct_labels=labels, clause_starts=[3] if len(words) > 3 else [])
+
+
+class FakePronunciationAssessor:
+    def assess(self, wav_path: Path, transcript: str) -> AssessmentResult:
+        return AssessmentResult(
+            transcript=transcript,
+            model_version="test-model",
+            words=[
+                WordAssessment(
+                    position=i,
+                    word=word,
+                    status="experimental",
+                    score=84.0,
+                )
+                for i, word in enumerate(assessment_words(transcript, "en"))
+            ],
+        )

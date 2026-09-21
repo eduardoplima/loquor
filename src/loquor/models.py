@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 Mode = Literal["read_aloud", "spontaneous"]
+Language = Literal["en", "fr"]
 
 MODES: tuple[Mode, ...] = ("read_aloud", "spontaneous")
 
@@ -15,6 +16,7 @@ class Session:
     config_snapshot: str | None
     text_id: int | None = None
     prompt_id: int | None = None
+    language: Language = "en"
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class PromptItem:
     body: str
     difficulty: str | None
     created_at: str
+    language: Language = "en"
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class TextItem:
     body: str
     difficulty: str | None
     created_at: str
+    language: Language = "en"
 
 
 IntervalKind = Literal["speech", "silence"]

@@ -6,7 +6,7 @@ Pure logic here; ASR and alignment engines are injected (see loquor.asr / align)
 from dataclasses import dataclass
 from pathlib import Path
 
-from loquor.asr import Transcriber
+from loquor.asr import Transcriber, transcribe_words
 from loquor.modea.align import ReferenceAligner
 from loquor.modea.word_diff import DiffOp, DiffOpKind, diff_words
 
@@ -36,13 +36,14 @@ def analyze_reading(
     reference_body: str,
     transcriber: Transcriber,
     aligner: ReferenceAligner,
+    language: str = "en",
 ) -> list[ReadingWord]:
     """Transcribe, diff against the reference, and attach forced-alignment timings.
 
     Timing preference per spoken word: CTC alignment span (with confidence), falling
     back to the ASR's own timestamp (confidence None) when unalignable.
     """
-    transcript = transcriber.transcribe(wav_path)
+    transcript = transcribe_words(transcriber, wav_path, language)
     spoken_texts = [w.text for w in transcript]
     spans = aligner.align(wav_path, spoken_texts)
 

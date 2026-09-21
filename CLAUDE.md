@@ -97,8 +97,6 @@ These have bitten before. Check against them on every relevant change.
 
 ## Commands
 
-<!-- TODO: fill in after M0 exists. Placeholders — do not trust until verified. -->
-
 ```
 uv sync && cd frontend && npm install        # install
 uv run uvicorn loquor.main:app --reload      # backend dev server (port 8000)

@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 test("record → upload → normalized recording stored with capture verification", async ({
   page,
 }) => {
+  test.setTimeout(240000); // first spontaneous upload pays the cold ASR load (~21 s measured)
   await page.goto("/");
 
   await page.click("#mode-speaking");
@@ -15,11 +16,11 @@ test("record → upload → normalized recording stored with capture verificatio
   await page.click("#record");
 
   await expect(page.locator("#status")).toContainText("stored", {
-    timeout: 15000,
+    timeout: 120000,
   });
   // Capture verification must be surfaced either way (ok or problems listed).
   await expect(page.locator("#status")).toContainText(
-    /capture (verified|problems)/,
+    /Capture (verified|settings could not be verified)/,
   );
 
   // The session row appears with the chosen mode and default threshold.
@@ -107,7 +108,7 @@ test("repair metrics panel shows confidence badges", async ({ page }) => {
   await page.goto("/");
   await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0");
-  await page.fill("#record-seconds", "4");
+  await page.fill("#record-seconds", "5"); // the input's min; begin() rejects anything lower
   await page.click("#record");
   await expect(page.locator("#result .timeline")).toBeVisible({
     timeout: 180000,

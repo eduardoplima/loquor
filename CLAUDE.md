@@ -4,19 +4,23 @@ Standing context for this repository. Read at the start of every session.
 
 ## What this is
 
-`loquor` (Latin, "I speak") is a **local web app** that records spoken English and
-analyses it, built to prepare for the TOEFL iBT Speaking section.
+`loquor` (Latin, "I speak") is a **local web app**: a speech-only RPG (a game master
+narrates scenes by audio, the user answers by voice, characters speak back) over a speech
+evaluation stack. Evaluation runs silently on every spoken turn and is shown only in the
+after-session report and in trends. The original drills (Mode A, Mode B) remain as a
+secondary view. Design: `docs/superpowers/specs/2026-09-21-speech-rpg-design.md`.
 
-Backend: Python + FastAPI. Frontend: minimal TypeScript. Storage: SQLite. All inference
-is local — **recordings never leave the machine**. Ask before adding any hosted API
-dependency.
+Backend: Python + FastAPI. Frontend: minimal TypeScript. Storage: SQLite. **Audio never
+leaves the machine**: ASR, alignment, scoring and TTS are local. The one hosted
+dependency is the game master LLM, which receives transcript text and scenario text, in
+dialogue mode only. Ask before adding any other hosted API dependency.
 
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
 boring, readable, tested code over clever code.
 
 ## The one invariant that must never be violated
 
-The app has two modes, and **their metrics are not comparable**:
+The app has three modes, and **their metrics are not comparable**:
 
 - **Mode A — read-aloud.** A reference text is displayed; the user reads it. Because the
   target is known, this is *forced alignment against a known transcript*. Output is a
@@ -24,8 +28,14 @@ The app has two modes, and **their metrics are not comparable**:
 - **Mode B — spontaneous.** A prompt (a question, not a script) is displayed; the user
   speaks against a clock after a short prep window. Open ASR. Output is the full
   utterance-fluency metric set.
+- **Dialogue — the game.** Short reactive turns to an interlocutor, no prep window. Each
+  turn runs through the Mode B analysis, but aggregates are **pooled over the whole game
+  session** (sums of syllables, phonation, runs, pauses across turns), never averaged
+  per turn: mean length of run on one 5 s turn is noise. The silence before a turn is
+  **response latency**, its own metric, never a formulation pause. Different planning
+  condition from Mode B, so never the same axis.
 
-**Utterance fluency metrics are Mode B only.** They proxy the cognitive cost of
+**Utterance fluency metrics are Mode B and dialogue only.** They proxy the cognitive cost of
 *formulating* language. When the words are supplied, no formulation occurs — a
 mid-clause pause while reading means an unfamiliar word or a slipped eye-voice span,
 not a formulation breakdown. Computing mean length of run on read-aloud audio produces
@@ -34,11 +44,12 @@ a number that looks like progress and tracks nothing.
 Enforce structurally, not by convention:
 - Every session row carries a mandatory mode discriminator.
 - Report views are separate. There is no shared "overall score".
-- Acoustic metrics (phonation ratio, pause durations) may be computed for both modes but
+- Acoustic metrics (phonation ratio, pause durations) may be computed for every mode but
   are still reported separately.
+- The drill endpoints take `DrillMode` and cannot see dialogue; dialogue sessions are
+  created and read only through the game routes.
 
-If a change would allow a Mode A session and a Mode B session onto one axis, stop and
-raise it.
+If a change would allow sessions of two different modes onto one axis, stop and raise it.
 
 ## Domain glossary
 
@@ -113,18 +124,21 @@ cd frontend && npm run build                 # typecheck + build frontend (serve
 
 Stop at the end of each and wait for review.
 
-- **M0** — Scaffolding: FastAPI skeleton, SQLite schema with mode discriminator, browser
-  capture with constraint verification, upload, normalisation to mono.
-- **M1** — Shared acoustic layer: silence detection, phonation ratio, pause counts,
-  durations, histogram. No ASR. Most trustworthy numbers in the system; feeds both modes.
-- **M2** — Mode A complete: text library, reference display, forced alignment, word diff,
-  marked-up rendering, per-word audio playback.
-- **M3** — Mode B: prompt library, prep/record timers, open ASR, syllable estimation,
-  speed metrics, mean length of run, pause timeline.
-- **M4** — Repair metrics, with the trap #4 confidence caveat.
-- **M5** — Clause-boundary classification, mid/end-clause pause split. Hardest component;
-  expect iteration.
-- **M6** — Trend reporting: per-metric time series, strictly segregated by mode.
+M0–M8 (drills, trends, pronunciation, en/fr, restyle) are done; see `git log`. The game
+milestones, detailed in the design doc:
+
+- **G0** — Clean base: pre-pivot work committed, tagged `pre-game-pivot`. *Done.*
+- **G1** — Schema: `dialogue` mode, sessions rebuild with backup, scenarios/turns tables,
+  drill endpoints walled off from dialogue.
+- **G2** — Spikes: local TTS engine and Anthropic SDK verified against installed packages,
+  latency measured. No production code depends on a spike.
+- **G3** — Pure refactor: shared ingest, `analyze_speaking` split, single-worker analysis
+  queue.
+- **G4** — Game backend on fakes + eSpeak: scenarios, turn loop, deferred analysis, routes.
+- **G5** — Real game master and neural TTS behind their Protocols.
+- **G6** — Pooled dialogue metrics, response latency, report, dialogue trends.
+- **G7** — Frontend game view and phase machine. Audio only during play.
+- **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation.
 
 ## Maintaining this file
 

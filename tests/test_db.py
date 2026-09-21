@@ -1,5 +1,6 @@
 """Schema-level guarantees: the mode discriminator is enforced by SQLite itself."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -98,3 +99,83 @@ def test_reading_words_round_trip(db) -> None:  # type: ignore[no-untyped-def]
     assert get_reading_words(db, rec_id) == rows
     replace_reading_words(db, rec_id, rows)
     assert get_reading_words(db, rec_id) == rows
+
+
+def _dialogue_session(db) -> int:  # type: ignore[no-untyped-def]
+    cur = db.execute(
+        "INSERT INTO sessions (mode, pause_threshold_ms, created_at, game_status)"
+        " VALUES ('dialogue', 250, 't', 'ongoing')"
+    )
+    return int(cur.lastrowid)
+
+
+def test_dialogue_session_requires_a_game_status(db) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO sessions (mode, pause_threshold_ms, created_at)"
+            " VALUES ('dialogue', 250, 't')"
+        )
+
+
+def test_drill_session_cannot_carry_game_state(db) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO sessions (mode, pause_threshold_ms, created_at, game_status)"
+            " VALUES ('spontaneous', 250, 't', 'ongoing')"
+        )
+
+
+def test_player_turn_requires_a_recording(db) -> None:  # type: ignore[no-untyped-def]
+    sid = _dialogue_session(db)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO turns (session_id, turn_index, speaker_kind, created_at)"
+            " VALUES (?, 0, 'player', 't')",
+            (sid,),
+        )
+
+
+def test_gm_turn_cannot_carry_a_recording(db) -> None:  # type: ignore[no-untyped-def]
+    sid = _dialogue_session(db)
+    rid = db.execute(
+        "INSERT INTO recordings (session_id, wav_path, sample_rate, duration_ms)"
+        " VALUES (?, 'a.wav', 16000, 1000)",
+        (sid,),
+    ).lastrowid
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO turns (session_id, turn_index, speaker_kind, created_at, recording_id)"
+            " VALUES (?, 0, 'gm', 't', ?)",
+            (sid, rid),
+        )
+
+
+def test_turn_index_is_unique_within_a_session(db) -> None:  # type: ignore[no-untyped-def]
+    sid = _dialogue_session(db)
+    insert = (
+        "INSERT INTO turns (session_id, turn_index, speaker_kind, created_at)"
+        " VALUES (?, 0, 'gm', 't')"
+    )
+    db.execute(insert, (sid,))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(insert, (sid,))
+
+
+def test_get_session_exposes_game_fields(db) -> None:  # type: ignore[no-untyped-def]
+    session = get_session(db, _dialogue_session(db))
+    assert session is not None
+    assert session.mode == "dialogue"
+    assert session.game_status == "ongoing"
+    assert session.scenario_id is None
+
+
+def test_list_dialogue_sessions_returns_only_dialogue(db) -> None:  # type: ignore[no-untyped-def]
+    from loquor.db import list_dialogue_sessions
+
+    create_session(db, "read_aloud", 250)
+    create_session(db, "spontaneous", 250)
+    first = _dialogue_session(db)
+    second = _dialogue_session(db)
+    sessions = list_dialogue_sessions(db)
+    assert [s.id for s in sessions] == [first, second]
+    assert {s.mode for s in sessions} == {"dialogue"}

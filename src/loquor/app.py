@@ -39,7 +39,7 @@ from loquor.modea.pipeline import analyze_reading, reading_accuracy
 from loquor.modeb.clause_engines import ClauseAnnotator
 from loquor.modeb.clauses import boundary_gaps, classify_pauses
 from loquor.modeb.pipeline import SpokenWord, analyze_speaking
-from loquor.models import Interval, Language, Mode
+from loquor.models import DrillMode, Interval, Language
 from loquor.pronunciation.models import AssessmentResult, PronunciationAssessor
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
@@ -48,7 +48,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 class SessionCreate(BaseModel):
-    mode: Mode
+    mode: DrillMode  # dialogue sessions are only ever created by the game routes
     language: Language = "en"
     pause_threshold_ms: int = DEFAULT_PAUSE_THRESHOLD_MS
     text_id: int | None = None
@@ -302,8 +302,14 @@ def create_app(
         audio: Annotated[UploadFile, File()],
         capture_meta: Annotated[str, Form()],
     ) -> dict[str, object]:
-        if db.get_session(conn, session_id) is None:
+        existing = db.get_session(conn, session_id)
+        if existing is None:
             raise HTTPException(status_code=404, detail="session not found")
+        if existing.mode == "dialogue":
+            # A game recording only exists as part of a turn; a bare one would be orphaned.
+            raise HTTPException(
+                status_code=409, detail="dialogue sessions record through the game routes"
+            )
 
         settings = json.loads(capture_meta)
         verification = verify_capture_settings(settings)
@@ -547,8 +553,13 @@ def create_app(
         return assessment.model_dump()
 
     @app.get("/api/trends/{mode}")
-    def trends(mode: Mode, conn: Conn, threshold_ms: int | None = None) -> dict[str, object]:
-        """Per-metric time series for ONE mode. There is no combined view, ever."""
+    def trends(
+        mode: DrillMode, conn: Conn, threshold_ms: int | None = None
+    ) -> dict[str, object]:
+        """Per-metric time series for ONE drill mode. There is no combined view, ever.
+
+        Dialogue has its own endpoint: its points are pooled per game session, not per
+        recording, so it cannot be a third value of this parameter."""
         series: dict[str, list[dict[str, object]]] = {}
 
         def add(name: str, rec_id: int, created: str, value: float | None) -> None:
@@ -577,7 +588,7 @@ def create_app(
                 if rows:
                     add("accuracy", rid, created, reading_accuracy(rows))
                 add("hesitation_ms", rid, created, stats.total_ms)
-            else:
+            elif mode == "spontaneous":
                 words = db.get_transcript_words(conn, recording.id)
                 if not words:
                     continue

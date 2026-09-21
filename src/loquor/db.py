@@ -5,21 +5,41 @@ from pathlib import Path
 
 from loquor.modea.pipeline import ReadingWord
 from loquor.modeb.pipeline import SpokenWord
-from loquor.models import Interval, Language, Mode, PromptItem, Recording, Session, TextItem
+from loquor.models import (
+    DrillMode,
+    Interval,
+    Language,
+    Mode,
+    PromptItem,
+    Recording,
+    Session,
+    TextItem,
+)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS sessions (
+# One definition for fresh databases and for the rebuild of pre-dialogue ones. Game state
+# lives only on dialogue sessions, and every dialogue session has it: the third mode is as
+# structural as the first two.
+_SESSIONS_COLUMNS = """(
     id INTEGER PRIMARY KEY,
-    mode TEXT NOT NULL CHECK (mode IN ('read_aloud', 'spontaneous')),
+    mode TEXT NOT NULL CHECK (mode IN ('read_aloud', 'spontaneous', 'dialogue')),
     pause_threshold_ms INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     config_snapshot TEXT,
     text_id INTEGER REFERENCES texts(id),
     prompt_id INTEGER REFERENCES prompts(id),
     language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'fr')),
+    scenario_id INTEGER REFERENCES scenarios(id),
+    game_status TEXT CHECK (
+        game_status IN ('ongoing', 'resolved', 'failed', 'turn_cap', 'abandoned')
+    ),
     CHECK (text_id IS NULL OR mode = 'read_aloud'),
-    CHECK (prompt_id IS NULL OR mode = 'spontaneous')
-);
+    CHECK (prompt_id IS NULL OR mode = 'spontaneous'),
+    CHECK (scenario_id IS NULL OR mode = 'dialogue'),
+    CHECK ((mode = 'dialogue') = (game_status IS NOT NULL))
+)"""
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS sessions {_SESSIONS_COLUMNS};
 
 CREATE TABLE IF NOT EXISTS recordings (
     id INTEGER PRIMARY KEY,
@@ -102,6 +122,53 @@ CREATE TABLE IF NOT EXISTS pronunciation_assessments (
 );
 CREATE INDEX IF NOT EXISTS idx_pronunciation_assessments_recording
     ON pronunciation_assessments(recording_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS scenarios (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'fr')),
+    setting TEXT NOT NULL,
+    player_role TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    characters_json TEXT NOT NULL,
+    max_player_turns INTEGER NOT NULL DEFAULT 14 CHECK (max_player_turns BETWEEN 6 AND 20),
+    seed_key TEXT UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    turn_index INTEGER NOT NULL,
+    speaker_kind TEXT NOT NULL CHECK (speaker_kind IN ('gm', 'player')),
+    created_at TEXT NOT NULL,
+    recording_id INTEGER REFERENCES recordings(id),
+    outcome TEXT CHECK (outcome IN ('spoken', 'no_speech')),
+    text TEXT,
+    asr_words_json TEXT,
+    analysis_status TEXT CHECK (
+        analysis_status IN ('pending', 'running', 'done', 'failed', 'skipped')
+    ),
+    analysis_error TEXT,
+    pre_record_gap_ms INTEGER,
+    replay_count INTEGER NOT NULL DEFAULT 0,
+    scene_status TEXT CHECK (scene_status IN ('ongoing', 'resolved', 'failed')),
+    gm_raw_json TEXT,
+    UNIQUE (session_id, turn_index),
+    CHECK ((speaker_kind = 'player') = (recording_id IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS turn_segments (
+    id INTEGER PRIMARY KEY,
+    turn_id INTEGER NOT NULL REFERENCES turns(id),
+    segment_index INTEGER NOT NULL,
+    speaker TEXT NOT NULL,
+    text TEXT NOT NULL,
+    voice TEXT NOT NULL,
+    audio_path TEXT,
+    duration_ms INTEGER,
+    UNIQUE (turn_id, segment_index)
+);
 """
 
 
@@ -112,6 +179,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
     _migrate(conn)
+    _rebuild_sessions_if_needed(conn, Path(path))
     return conn
 
 
@@ -130,6 +198,55 @@ def _migrate(conn: sqlite3.Connection) -> None:
         columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if "language" not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
+
+
+_REBUILD_COPIED_COLS = (
+    "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id, language"
+)
+
+
+def _rebuild_sessions_if_needed(conn: sqlite3.Connection, db_path: Path) -> None:
+    """Upgrade a pre-dialogue `sessions` table. SQLite cannot alter a CHECK, so the table
+    is rebuilt: create new, copy, drop old, rename new. That order matters: renaming the
+    old table first would make SQLite repoint recordings.session_id at it.
+
+    The mode CHECK in the stored DDL is the version marker, which keeps this idempotent.
+    """
+    ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'sessions'").fetchone()[0]
+    if "'dialogue'" in ddl:
+        return
+    unknown = conn.execute(
+        "SELECT count(*) FROM sessions WHERE language NOT IN ('en', 'fr')"
+    ).fetchone()[0]
+    if unknown:
+        raise RuntimeError(f"{unknown} session(s) have an unsupported language; not migrating")
+
+    backup = sqlite3.connect(db_path.with_name("loquor.pre-dialogue.bak.db"))
+    try:
+        conn.backup(backup)  # WAL-safe, unlike copying the file
+    finally:
+        backup.close()
+
+    conn.execute("PRAGMA foreign_keys = OFF")  # only takes effect outside a transaction
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(f"CREATE TABLE sessions_new {_SESSIONS_COLUMNS}")
+            conn.execute(
+                f"INSERT INTO sessions_new ({_REBUILD_COPIED_COLS})"
+                f" SELECT {_REBUILD_COPIED_COLS} FROM sessions"
+            )
+            conn.execute("DROP TABLE sessions")
+            conn.execute("ALTER TABLE sessions_new RENAME TO sessions")
+            violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if violations:
+                raise RuntimeError(f"sessions rebuild broke foreign keys: {violations}")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _now() -> str:
@@ -156,7 +273,8 @@ def create_session(
 
 
 _SESSION_COLS = (
-    "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id, language"
+    "id, mode, pause_threshold_ms, created_at, config_snapshot, text_id, prompt_id, language,"
+    " scenario_id, game_status"
 )
 
 
@@ -373,12 +491,13 @@ def get_reading_words(conn: sqlite3.Connection, recording_id: int) -> list[Readi
 
 
 def list_recordings_by_mode(
-    conn: sqlite3.Connection, mode: Mode
+    conn: sqlite3.Connection, mode: DrillMode
 ) -> list[tuple[Recording, Session]]:
-    """All recordings of one mode with their sessions, ordered by session creation.
+    """All recordings of one drill mode with their sessions, ordered by session creation.
 
     The mode filter lives here, at the query layer: trend data for one mode can never
-    include the other mode's recordings.
+    include another mode's recordings. Dialogue is not a valid argument: its trend points
+    are per game session, reached through list_dialogue_sessions.
     """
     rows = conn.execute(
         "SELECT r.id, r.session_id, r.wav_path, r.sample_rate, r.duration_ms, r.capture_meta,"
@@ -388,6 +507,15 @@ def list_recordings_by_mode(
         (mode,),
     ).fetchall()
     return [(Recording(*row[:6]), Session(*row[6:])) for row in rows]
+
+
+def list_dialogue_sessions(conn: sqlite3.Connection) -> list[Session]:
+    """Game sessions only, oldest first. The dialogue counterpart of
+    list_recordings_by_mode: the mode filter is in the query, not in the caller."""
+    rows = conn.execute(
+        f"SELECT {_SESSION_COLS} FROM sessions WHERE mode = 'dialogue' ORDER BY created_at, id"
+    ).fetchall()
+    return [Session(*row) for row in rows]
 
 
 def get_recording(conn: sqlite3.Connection, recording_id: int) -> Recording | None:

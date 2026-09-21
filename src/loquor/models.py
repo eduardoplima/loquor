@@ -1,10 +1,14 @@
 from dataclasses import dataclass
 from typing import Literal
 
-Mode = Literal["read_aloud", "spontaneous"]
+# Drills are the two original modes. Dialogue (the game) is a third mode whose metrics are
+# pooled per game session; none of the three ever shares an axis with another.
+DrillMode = Literal["read_aloud", "spontaneous"]
+Mode = Literal["read_aloud", "spontaneous", "dialogue"]
 Language = Literal["en", "fr"]
+GameStatus = Literal["ongoing", "resolved", "failed", "turn_cap", "abandoned"]
 
-MODES: tuple[Mode, ...] = ("read_aloud", "spontaneous")
+MODES: tuple[Mode, ...] = ("read_aloud", "spontaneous", "dialogue")
 
 
 @dataclass(frozen=True)
@@ -17,6 +21,8 @@ class Session:
     text_id: int | None = None
     prompt_id: int | None = None
     language: Language = "en"
+    scenario_id: int | None = None
+    game_status: GameStatus | None = None
 
 
 @dataclass(frozen=True)

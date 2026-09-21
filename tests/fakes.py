@@ -13,7 +13,7 @@ class FakeTranscriber:
         default = [("hello", 100, 400), ("world", 500, 900)]
         self.words = [TranscriptWord(t, s, e) for t, s, e in (words or default)]
 
-    def transcribe(self, wav_path: Path) -> list[TranscriptWord]:
+    def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]:
         return self.words
 
 

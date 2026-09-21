@@ -53,7 +53,7 @@ class FakeTranscriber:
 
         self.words = [TranscriptWord(t, s, e) for t, s, e in words]
 
-    def transcribe(self, wav_path):  # type: ignore[no-untyped-def]
+    def transcribe(self, wav_path, language="en"):  # type: ignore[no-untyped-def]
         return self.words
 
 

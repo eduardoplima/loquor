@@ -91,7 +91,9 @@ class LocalPronunciationAssessor:
         head = PhoneScorerHead()
         head.load_state_dict({k: v for k, v in state.items() if not k.startswith("backbone.")},
                              strict=True)
-        self._backbone = backbone.to(self.device).eval()
+        # transformers wraps PreTrainedModel.to with functools.wraps, which mypy sees as an
+        # unbound callable taking `self` first; the call itself is the ordinary Module.to.
+        self._backbone = backbone.to(self.device).eval()  # type: ignore[arg-type]
         self._head = head.to(self.device).eval()
         self._ctc = Wav2Vec2ForCTC.from_pretrained(self.root / "ctc", local_files_only=True)
         self._ctc.to(self.device).eval()

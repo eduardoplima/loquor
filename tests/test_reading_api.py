@@ -19,7 +19,7 @@ REFERENCE = "testing one two three four five six seven"
 class FakeTranscriber:
     """Simulates reading with 'one' skipped and 'um' inserted."""
 
-    def transcribe(self, wav_path: Path) -> list[TranscriptWord]:
+    def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]:
         words = ["testing", "two", "um", "three", "four", "five", "six", "seven"]
         return [TranscriptWord(w, i * 100, i * 100 + 90) for i, w in enumerate(words)]
 

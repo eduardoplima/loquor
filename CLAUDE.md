@@ -105,7 +105,8 @@ uv run uvicorn loquor.main:app --reload      # backend dev server (port 8000)
 cd frontend && npm run dev                   # frontend dev server (proxies /api)
 uv run pytest                                # backend tests
 cd frontend && npm test                      # frontend unit tests
-cd frontend && npx playwright test           # browser e2e (fake mic)
+cd frontend && npx playwright test           # browser e2e (fake mic, real backend + ASR; slow)
+cd frontend && npm run test:ui               # browser ui tests (all /api route-mocked; fast)
 uv run ruff check . && uv run mypy           # lint / typecheck
 cd frontend && npm run build                 # typecheck + build frontend (serves from dist)
 ```

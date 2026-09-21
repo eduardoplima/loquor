@@ -163,7 +163,7 @@ def test_repeated_elision_keeps_initial_fragment_unscored(
 
 
 def test_elision_does_not_merge_separate_words() -> None:
-    from loquor.pronunciation.french import french_words
+    from loquor.pronunciation.words import french_words
 
     assert french_words("vous me entendez est-ce l’été") == [
         "vous", "me", "entendez", "est-ce", "l’été",

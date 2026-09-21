@@ -1,133 +1,592 @@
+import { pronunciationErrorMessage } from "./pronunciationError";
+import { staticTranslator, t } from "./i18n";
+import { stopPlayback } from "./wordPlayback";
+import "./styles.css";
 import {
+  assessPronunciation,
   createPrompt,
   createSessionWithText,
   createSpontaneousSession,
   createText,
   getAnalysis,
   getReading,
+  getSession,
+  getSavedPronunciation,
   getSpeaking,
   listPrompts,
   listSessions,
   listTexts,
   uploadRecording,
   type AnalysisResult,
+  type Language,
   type Mode,
+  type TextItem,
+  type ReadingResult,
+  type SpeakingResult,
+  type PronunciationResult,
 } from "./api";
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
 import { renderReading } from "./reading";
-import { renderSpeaking } from "./speaking";
+import { renderPronunciation, renderSpeaking } from "./speaking";
+import { getTrends, renderTrends } from "./trends";
 
-const recordBtn = document.querySelector<HTMLButtonElement>("#record")!;
-const modeSelect = document.querySelector<HTMLSelectElement>("#mode")!;
-const textSelect = document.querySelector<HTMLSelectElement>("#text-select")!;
-const referenceEl = document.querySelector<HTMLDivElement>("#reference")!;
-const statusEl = document.querySelector<HTMLDivElement>("#status")!;
-const resultEl = document.querySelector<HTMLDivElement>("#result")!;
-const analysisEl = document.querySelector<HTMLDivElement>("#analysis")!;
-const sessionsBody = document.querySelector<HTMLTableSectionElement>("#sessions tbody")!;
-const textForm = document.querySelector<HTMLFormElement>("#text-form")!;
-const promptSelect = document.querySelector<HTMLSelectElement>("#prompt-select")!;
-const promptForm = document.querySelector<HTMLFormElement>("#prompt-form")!;
-const prepInput = document.querySelector<HTMLInputElement>("#prep-seconds")!;
-const recordInput = document.querySelector<HTMLInputElement>("#record-seconds")!;
-const timerConfig = document.querySelector<HTMLSpanElement>("#timer-config")!;
-
-let mic: MicCapture | null = null;
+const el = <T extends HTMLElement = HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
+const recordBtn = el<HTMLButtonElement>("record");
+const textSelect = el<HTMLSelectElement>("text-select");
+const promptSelect = el<HTMLSelectElement>("prompt-select");
+const prepInput = el<HTMLInputElement>("prep-seconds");
+const recordInput = el<HTMLInputElement>("record-seconds");
+const analysisEl = el("analysis");
+const languageSelect = el<HTMLSelectElement>("language-select");
 const recorder = new PcmRecorder();
-let phase: "idle" | "prep" | "recording" = "idle";
-let countdownTimer: number | null = null;
+let mode: Mode = "read_aloud";
+let language: Language = (localStorage.getItem("loquor-language") as Language) || "en";
+let phase: "idle" | "prep" | "access" | "recording" | "processing" = "idle";
+let texts: TextItem[] = [];
+let prompts: TextItem[] = [];
+let mic: MicCapture | null = null;
+let timer: number | undefined;
+let attempt: {
+  mode: Mode;
+  textId: number | null;
+  promptId: number | null;
+  seconds: number;
+} | null = null;
+let trendMode: Mode = "read_aloud";
+let trendRequest = 0;
 
-function clearCountdown(): void {
-  if (countdownTimer !== null) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
+let lastPractice: {
+  id: number;
+  language: Language;
+  analysis: AnalysisResult;
+  reading?: ReadingResult;
+  speaking?: SpeakingResult;
+  pronunciation?: PronunciationResult;
+} | null = null;
+
+function renderPractice(): void {
+  if (!lastPractice) return;
+  const { id, analysis, reading, speaking, pronunciation } = lastPractice;
+  renderAnalysis(analysis);
+  const output = el("result");
+  if (reading) renderReading(output, reading, analysis);
+  if (speaking) {
+    renderSpeaking(output, speaking, lastPractice.language);
+    bindPronunciationButton(output, id);
+    if (pronunciation)
+      renderPronunciation(output.querySelector<HTMLElement>("#pronunciation-result")!, pronunciation, id);
   }
 }
 
-function secondsFrom(input: HTMLInputElement, fallback: number): number {
-  const v = Number(input.value);
-  return Number.isFinite(v) && input.value !== "" ? Math.max(0, v) : fallback;
-}
+const translateStatic = staticTranslator(document.body);
 
-function countdown(seconds: number, label: string, done: () => void): void {
-  clearCountdown();
-  if (seconds <= 0) {
-    done();
-    return;
-  }
-  let remaining = seconds;
-  setStatus(`${label}: ${remaining} s`);
-  countdownTimer = window.setInterval(() => {
-    remaining -= 1;
-    if (remaining <= 0) {
-      clearCountdown();
-      done();
-    } else {
-      setStatus(`${label}: ${remaining} s`);
-    }
-  }, 1000);
-}
-
-function setStatus(html: string): void {
-  statusEl.innerHTML = html;
-}
-
-function currentMode(): Mode {
-  return modeSelect.value as Mode;
-}
-
-async function refreshTexts(): Promise<void> {
-  const texts = await listTexts();
-  textSelect.innerHTML = texts
-    .map((t) => `<option value="${t.id}">${t.title}</option>`)
-    .join("");
+function applyLanguage(): void {
+  document.documentElement.lang = language;
+  document.title = language === "fr" ? "Loquor — tableau de pratique" : "Loquor — speaking dashboard";
+  languageSelect.value = language;
+  translateStatic(language);
   updateModeUi();
 }
 
-async function refreshPrompts(): Promise<void> {
-  const prompts = await listPrompts();
-  promptSelect.replaceChildren(new Option("(no prompt)", ""));
-  for (const p of prompts) {
-    const opt = new Option(p.title, String(p.id));
-    opt.dataset.body = p.body;
-    promptSelect.add(opt);
-  }
-  updateModeUi();
+function status(message: string, error = false): void {
+  el("status").textContent = message;
+  el("status").classList.toggle("warn", error);
 }
-
+function clearTimer(): void {
+  window.clearInterval(timer);
+  timer = undefined;
+}
+function clock(seconds: number): void {
+  el("elapsed").textContent = `${Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
+}
+function updateControls(): void {
+  document.body.dataset.phase = phase;
+  const busy = phase !== "idle";
+  for (const control of document.querySelectorAll<
+    | HTMLButtonElement
+    | HTMLInputElement
+    | HTMLSelectElement
+    | HTMLTextAreaElement
+  >(
+    "#language-select, [id^=mode-][data-mode], #text-select, #prompt-select, #timer-config input, .library-card input, .library-card textarea, .library-card button",
+  ))
+    control.disabled = busy;
+  recordBtn.disabled =
+    phase === "access" ||
+    phase === "processing" ||
+    (phase === "idle" && mode === "read_aloud" && !textSelect.value);
+  recordBtn.textContent =
+    phase === "prep"
+      ? t("Cancel preparation")
+      : phase === "recording"
+        ? t("Stop recording")
+        : phase === "access"
+          ? t("Opening microphone…")
+          : phase === "processing"
+            ? t("Analysing…")
+            : mode === "read_aloud"
+              ? t("Start reading")
+              : t("Start speaking");
+  recordBtn.classList.toggle("recording", phase === "recording");
+  el("recording-label").textContent = {
+    idle: t("Ready when you are"),
+    prep: t("Time to gather your thoughts"),
+    access: t("Waiting for your microphone"),
+    recording: t("Recording your voice"),
+    processing: t("Listening to the details"),
+  }[phase];
+  el("result").setAttribute("aria-busy", String(phase === "processing"));
+}
 function updateModeUi(): void {
-  const isReading = currentMode() === "read_aloud";
-  textSelect.hidden = !isReading;
-  promptSelect.hidden = isReading;
-  timerConfig.hidden = isReading;
-  if (isReading) {
-    const opt = textSelect.selectedOptions[0];
-    if (opt) {
-      void listTexts().then((texts) => {
-        const t = texts.find((x) => x.id === Number(opt.value));
-        referenceEl.textContent = t ? t.body : "";
-        referenceEl.hidden = !t;
-      });
-      return;
-    }
-  }
-  referenceEl.hidden = true;
+  const french = language === "fr";
+  const reading = mode === "read_aloud";
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(
+    "[id^=mode-][data-mode]",
+  ))
+    btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
+  el("reading-picker").hidden = !reading;
+  el("speaking-picker").hidden = reading;
+  el("timer-config").hidden = reading;
+  const item = reading
+    ? texts.find((t) => t.id === Number(textSelect.value))
+    : prompts.find((p) => p.id === Number(promptSelect.value));
+  el("reference").textContent =
+    item?.body ??
+    (reading
+      ? ""
+      : french
+        ? "Parlez du sujet de votre choix. Prenez un moment pour réfléchir, puis exprimez vos idées."
+        : "Speak about a topic of your choice. Take a moment to think, then let your ideas unfold.");
+  el("reference").hidden = reading && !item;
+  el("empty-reading").hidden = !reading || !!item;
+  el("passage-title").textContent =
+    item?.title ??
+    (reading
+      ? french ? "Un texte pour votre prochaine lecture" : "A place for your next read"
+      : french ? "À quoi pensez-vous ?" : "What’s on your mind?");
+  el("passage-label").textContent = reading
+    ? french ? "Votre texte" : "Your reading passage"
+    : french ? "Votre sujet" : "Your speaking prompt";
+  el("word-count").textContent = item
+    ? `${item.body.trim().split(/\s+/).length} ${t("words")}`
+    : "";
+  el("mode-hint").textContent = reading
+    ? french ? "Partez des mots et faites-les vôtres." : "Start with the words. Make them your own."
+    : french ? "Un moment pour réfléchir, puis vous exprimer." : "A moment to think. A little room to speak.";
+  el("session-title").textContent = reading
+    ? french ? "Un texte à la fois." : "One passage at a time."
+    : french ? "Laissez vos idées s’exprimer." : "Let your thoughts flow.";
+  el("session-description").textContent = reading
+    ? french ? "Lisez le texte à voix haute. Nous vous aiderons à entendre les détails." : "Read the text aloud. We’ll help you hear the details."
+    : french ? "Rassemblez vos idées, puis parlez pendant le temps imparti." : "Gather your ideas, then speak against the clock.";
+  el("sheet-tip").textContent = reading
+    ? french ? "Lisez à votre rythme. Les pauses font partie de l’entraînement." : "Read at your own pace. Pauses are part of the practice."
+    : french ? "Exprimez vos idées, une pensée à la fois." : "Focus on expressing your ideas, one thought at a time.";
+  el("mode-reading").textContent = french ? "Lecture à voix haute" : t("Read aloud");
+  el("mode-speaking").textContent = french ? "Expression spontanée" : t("Spontaneous");
+  updateControls();
 }
-
+async function refreshTexts(
+  selected = Number(textSelect.value),
+): Promise<void> {
+  texts = await listTexts(language);
+  textSelect.replaceChildren(
+    ...texts.map((t) => new Option(t.title, String(t.id))),
+  );
+  if (!texts.length) textSelect.add(new Option(t("No texts yet"), ""));
+  if (texts.some((t) => t.id === selected)) textSelect.value = String(selected);
+  updateModeUi();
+}
+async function refreshPrompts(
+  selected = Number(promptSelect.value),
+): Promise<void> {
+  prompts = await listPrompts(language);
+  promptSelect.replaceChildren(
+    new Option(t("Free speaking — no prompt"), ""),
+    ...prompts.map((p) => new Option(p.title, String(p.id))),
+  );
+  if (prompts.some((p) => p.id === selected))
+    promptSelect.value = String(selected);
+  updateModeUi();
+}
 async function refreshSessions(): Promise<void> {
   const sessions = await listSessions();
-  sessionsBody.innerHTML = sessions
-    .map(
-      (s) =>
-        `<tr><td>${s.id}</td><td>${s.mode}</td><td>${s.pause_threshold_ms} ms</td>` +
-        `<td>${s.created_at.slice(0, 19)}</td></tr>`,
-    )
-    .join("");
+  const body = el<HTMLTableElement>("sessions").tBodies[0];
+  body.replaceChildren();
+  for (const s of sessions) {
+    const row = body.insertRow();
+    row.className = "session-row";
+    row.tabIndex = 0;
+    row.dataset.sessionId = String(s.id);
+    const open = () => {
+      window.location.hash = `session=${s.id}`;
+    };
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
+    for (const value of [
+      `#${s.id}`,
+      t(s.language === "fr" ? "French" : "English"),
+      s.mode === "read_aloud" ? t("Read aloud") : t("Spontaneous"),
+      `${s.pause_threshold_ms} ms`,
+      new Date(s.created_at).toLocaleString(language === "fr" ? "fr-FR" : "en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }),
+    ])
+      row.insertCell().textContent = value;
+  }
+  if (!sessions.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = 5;
+    cell.textContent = t("Your completed practice sessions will appear here.");
+  }
 }
 
+function showDashboard(): void {
+  el("practice").hidden = false;
+  el("library").hidden = false;
+  el("session-page").hidden = true;
+}
+
+function bindPronunciationButton(
+  container: HTMLElement,
+  recordingId: number,
+): void {
+  const french = language === "fr";
+  const button = container.querySelector<HTMLButtonElement>(
+    "#assess-pronunciation",
+  );
+  if (!button) return;
+  button.addEventListener("click", async () => {
+    const output = container.querySelector<HTMLElement>(
+      "#pronunciation-result",
+    );
+    if (!output) return;
+    button.disabled = true;
+    output.classList.remove("warn");
+    button.textContent = french ? "Chargement du modèle local…" : "Loading local model…";
+    try {
+      const assessment = await assessPronunciation(recordingId);
+      if (lastPractice?.id === recordingId) lastPractice.pronunciation = assessment;
+      renderPronunciation(output, assessment, recordingId);
+      button.textContent = french ? "Comparer à nouveau" : "Score words again";
+    } catch (error) {
+      const message = pronunciationErrorMessage(error);
+      output.textContent = `${french ? "Comparaison impossible" : "Pronunciation assessment could not be completed"}: ${message}`;
+      output.classList.add("warn");
+      button.textContent = french ? "Réessayer" : "Try scoring again";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+async function openSession(sessionId: number): Promise<void> {
+  stopPlayback();
+  showDashboard();
+  el("practice").hidden = true;
+  el("library").hidden = true;
+  const page = el("session-page");
+  page.hidden = false;
+  const detail = await getSession(sessionId);
+  el("session-page-title").textContent = `Session #${detail.id}`;
+  el("session-page-meta").textContent =
+    `${t(detail.language === "fr" ? "French" : "English")} · ${detail.mode === "read_aloud" ? t("Read aloud") : t("Spontaneous")} · ${new Date(detail.created_at).toLocaleString(language === "fr" ? "fr-FR" : "en-US", { dateStyle: "medium", timeStyle: "short" })}${detail.duration_ms ? ` · ${(detail.duration_ms / 1000).toFixed(1)} s` : ""}`;
+  el("session-page-status").textContent = detail.recording_id
+    ? t("Analysed")
+    : t("No recording");
+  const result = el("session-result");
+  result.replaceChildren();
+  if (!detail.recording_id) {
+    result.textContent = t("This session has no recording yet.");
+    return;
+  }
+  const analysis = await getAnalysis(detail.recording_id);
+  renderAnalysis(analysis);
+  const pageAnalysis = el("session-analysis");
+  pageAnalysis.innerHTML = analysisEl.innerHTML;
+  el("session-acoustic-details").hidden = false;
+  if (detail.mode === "read_aloud") {
+    renderReading(result, await getReading(detail.recording_id), analysis);
+  } else {
+    renderSpeaking(result, await getSpeaking(detail.recording_id), detail.language);
+    bindPronunciationButton(result, detail.recording_id);
+    const saved = await getSavedPronunciation(detail.recording_id);
+    if (saved) {
+      const pronunciation = result.querySelector<HTMLElement>("#pronunciation-result");
+      if (pronunciation) renderPronunciation(pronunciation, saved, detail.recording_id);
+    }
+  }
+}
+
+function handleLocation(): void {
+  const match = window.location.hash.match(/^#session=(\d+)$/);
+  if (match)
+    void openSession(Number(match[1])).catch(() => {
+      showDashboard();
+      status(t("Could not open this session. Please try again."), true);
+    });
+  else showDashboard();
+}
+async function loadTrends(): Promise<void> {
+  const request = ++trendRequest;
+  const input = el<HTMLInputElement>("trend-threshold");
+  if (!input.reportValidity()) return;
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(
+    "#trend-a, #trend-b",
+  ))
+    btn.setAttribute("aria-pressed", String(btn.dataset.mode === trendMode));
+  try {
+    const result = await getTrends(
+      trendMode,
+      input.value === "" ? undefined : Number(input.value),
+    );
+    if (request === trendRequest) renderTrends(el("trends"), result);
+  } catch {
+    if (request === trendRequest)
+      el("trends").textContent =
+        t("Progress could not be loaded. Try changing the mode to retry.");
+  }
+}
+async function recover(error: unknown): Promise<void> {
+  clearTimer();
+  if (mic) {
+    closeMic(mic);
+    mic = null;
+  }
+  await recorder.cancel();
+  phase = "idle";
+  attempt = null;
+  updateControls();
+  const denied =
+    error instanceof DOMException && error.name === "NotAllowedError";
+  status(
+    denied
+      ? t("Microphone access was denied. Allow microphone access in your browser, then try again.")
+      : t("We couldn’t finish this attempt. Please try again."),
+    true,
+  );
+}
+async function startCapture(): Promise<void> {
+  phase = "access";
+  updateControls();
+  status(t("Allow microphone access to begin."));
+  mic = await openMic();
+  await recorder.start(mic.stream);
+  phase = "recording";
+  updateControls();
+  status(t("Recording… Read or speak at your own pace."));
+  const started = Date.now();
+  clock(0);
+  timer = window.setInterval(() => {
+    const elapsed = Math.floor((Date.now() - started) / 1000);
+    clock(elapsed);
+    if (attempt?.mode === "spontaneous" && elapsed >= attempt.seconds)
+      void stopRecording().catch(recover);
+  }, 250);
+}
+async function begin(): Promise<void> {
+  if (mode === "read_aloud" && !textSelect.value) return;
+  if (
+    mode === "spontaneous" &&
+    (!prepInput.reportValidity() || !recordInput.reportValidity())
+  )
+    return;
+  attempt = {
+    mode,
+    textId: Number(textSelect.value) || null,
+    promptId: Number(promptSelect.value) || null,
+    seconds: Number(recordInput.value) || 45,
+  };
+  lastPractice = null;
+  el("result").dispatchEvent(new Event("dispose-audio"));
+  el("result").replaceChildren();
+  analysisEl.replaceChildren();
+  el("acoustic-details").hidden = true;
+  if (mode === "spontaneous" && Number(prepInput.value) > 0) {
+    phase = "prep";
+    updateControls();
+    const deadline = Date.now() + Number(prepInput.value) * 1000;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      clock(remaining);
+      status(
+        `${t("Preparation:")} ${remaining} s. ${t("Your recording will start automatically.")}`,
+      );
+      if (remaining === 0) {
+        clearTimer();
+        void startCapture().catch(recover);
+      }
+    };
+    timer = window.setInterval(tick, 250);
+    tick();
+  } else await startCapture();
+}
+async function stopRecording(): Promise<void> {
+  if (!mic || !attempt || phase !== "recording") return;
+  const snapshot = attempt;
+  const capture = mic;
+  clearTimer();
+  phase = "processing";
+  updateControls();
+  status(t("Uploading & analysing… This can take a moment."));
+  const wav = await recorder.stop();
+  closeMic(capture);
+  mic = null;
+  const session =
+    snapshot.mode === "read_aloud"
+      ? await createSessionWithText(snapshot.mode, snapshot.textId, language)
+      : await createSpontaneousSession(snapshot.promptId, language);
+  const result = await uploadRecording(session.id, wav, capture.settings);
+  const analysis = await getAnalysis(result.id);
+  lastPractice = { id: result.id, language, analysis };
+  if (snapshot.mode === "read_aloud")
+    lastPractice.reading = await getReading(result.id);
+  else lastPractice.speaking = await getSpeaking(result.id);
+  renderPractice();
+  el("acoustic-details").hidden = false;
+  phase = "idle";
+  attempt = null;
+  updateControls();
+  const v = result.capture_verification;
+  status(
+    `${t("Recording")} ${result.id} ${t("stored")} (${(result.duration_ms / 1000).toFixed(1)} s).\n${t(v.ok ? "Capture verified: audio processing disabled." : "Capture settings could not be verified. Check your microphone settings.")}`,
+    !v.ok,
+  );
+  const refreshed = await Promise.allSettled([refreshSessions(), loadTrends()]);
+  if (refreshed[0].status === "rejected")
+    status(
+      t("Recording stored and analysed. Session history could not refresh; reload to try again."),
+      true,
+    );
+}
+recordBtn.addEventListener("click", () => {
+  if (phase === "prep") {
+    clearTimer();
+    phase = "idle";
+    attempt = null;
+    clock(0);
+    updateControls();
+    status(t("Preparation cancelled. Ready when you are."));
+  } else if (phase === "recording") void stopRecording().catch(recover);
+  else if (phase === "idle") void begin().catch(recover);
+});
+for (const btn of document.querySelectorAll<HTMLButtonElement>(
+  "[id^=mode-][data-mode]",
+))
+  btn.addEventListener("click", () => {
+    if (phase !== "idle") return;
+    mode = btn.dataset.mode as Mode;
+    clock(0);
+    updateModeUi();
+    lastPractice = null;
+    el("result").dispatchEvent(new Event("dispose-audio"));
+    el("result").replaceChildren();
+    el("acoustic-details").hidden = true;
+    status(
+      mode === "read_aloud" && !textSelect.value
+        ? t("Choose a text to begin.")
+        : t("Ready when you are."),
+    );
+  });
+textSelect.addEventListener("change", updateModeUi);
+promptSelect.addEventListener("change", updateModeUi);
+for (const kind of ["text", "prompt"] as const) {
+  const form = el<HTMLFormElement>(`${kind}-form`);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (phase !== "idle") return;
+    const data = new FormData(form);
+    const title = String(data.get("title") ?? "").trim(),
+      body = String(data.get("body") ?? "").trim();
+    if (!title || !body) {
+      status(t("Please enter a title and some text."), true);
+      return;
+    }
+    const submit = form.querySelector<HTMLButtonElement>("button")!;
+    submit.disabled = true;
+    try {
+      const created = await (kind === "text" ? createText : createPrompt)(
+        title,
+        body,
+        String(data.get("difficulty") ?? "").trim() || null,
+        language,
+      );
+      form.reset();
+      await (kind === "text"
+        ? refreshTexts(created.id)
+        : refreshPrompts(created.id));
+      if (phase === "idle") {
+        mode = kind === "text" ? "read_aloud" : "spontaneous";
+        updateModeUi();
+        status(
+          t(kind === "text" ? "Text added. Ready when you are." : "Prompt added. Ready when you are."),
+        );
+        el("practice").scrollIntoView();
+        recordBtn.focus({ preventScroll: true });
+      }
+    } catch {
+      status(t("Could not save this content. Please try again."), true);
+    } finally {
+      submit.disabled = phase !== "idle";
+    }
+  });
+}
+for (const btn of document.querySelectorAll<HTMLButtonElement>(
+  "#trend-a, #trend-b",
+))
+  btn.addEventListener("click", () => {
+    trendMode = btn.dataset.mode as Mode;
+    void loadTrends();
+  });
+el("trend-threshold").addEventListener("change", () => void loadTrends());
+languageSelect.addEventListener("change", () => {
+  if (phase !== "idle") return;
+  language = languageSelect.value as Language;
+  localStorage.setItem("loquor-language", language);
+  stopPlayback();
+  applyLanguage();
+  renderPractice();
+  handleLocation();
+  void Promise.all([refreshTexts(), refreshPrompts(), refreshSessions(), loadTrends()]).catch(() =>
+    status(t("Some data could not be loaded. Check that the local server is running and reload."), true));
+  status(language === "fr" ? "Prêt à pratiquer en français." : "Ready to practise in English.");
+});
+el("back-to-dashboard").addEventListener("click", () => {
+  window.location.hash = "";
+});
+window.addEventListener("hashchange", handleLocation);
+applyLanguage();
+updateModeUi();
+void Promise.allSettled([
+  refreshTexts(),
+  refreshPrompts(),
+  refreshSessions(),
+  loadTrends(),
+]).then((results) => {
+  if (results.some((r) => r.status === "rejected"))
+    status(
+      t("Some data could not be loaded. Check that the local server is running and reload."),
+      true,
+    );
+  else if (phase === "idle")
+    status(
+      textSelect.value ? t("Ready when you are.") : t("Choose a text to begin."),
+    );
+});
+handleLocation();
 function renderAnalysis(a: AnalysisResult): void {
-  const fmt = (v: number | null, digits = 2) => (v === null ? "—" : v.toFixed(digits));
+  const fmt = (v: number | null, digits = 2) =>
+    v === null ? "—" : v.toFixed(digits);
   const maxCount = Math.max(1, ...a.pause_stats.histogram.map((b) => b.count));
   const bars = a.pause_stats.histogram
     .map((b) => {
@@ -140,180 +599,17 @@ function renderAnalysis(a: AnalysisResult): void {
     })
     .join("");
   analysisEl.innerHTML = `
-    <h2>Acoustic analysis <small>(pause threshold ${a.threshold_ms} ms)</small></h2>
+    <h2>${t("Acoustic analysis")} <small>${t("(pause threshold")} ${a.threshold_ms} ms)</small></h2>
     <table>
-      <tr><td>Duration</td><td>${(a.duration_ms / 1000).toFixed(1)} s</td></tr>
-      <tr><td>Phonation time ratio</td><td>${fmt(a.phonation_time_ratio)}</td></tr>
-      <tr><td>Articulation rate (acoustic)</td>
+      <tr><td>${t("Duration")}</td><td>${(a.duration_ms / 1000).toFixed(1)} s</td></tr>
+      <tr><td>${t("Phonation time ratio")}</td><td>${fmt(a.phonation_time_ratio)}</td></tr>
+      <tr><td>${t("Articulation rate (acoustic)")}</td>
           <td>${fmt(a.articulation_rate_acoustic, 1)} syll/s
-              (${a.syllable_nuclei_count} nuclei)</td></tr>
-      <tr><td>Pauses</td><td>${a.pause_stats.count}
+              (${a.syllable_nuclei_count} ${t("nuclei")})</td></tr>
+      <tr><td>${t("Pauses")}</td><td>${a.pause_stats.count}
           (${fmt(a.pause_stats.per_minute, 1)}/min)</td></tr>
-      <tr><td>Mean / max pause</td>
+      <tr><td>${t("Mean / max pause")}</td>
           <td>${fmt(a.pause_stats.mean_ms, 0)} / ${fmt(a.pause_stats.max_ms, 0)} ms</td></tr>
     </table>
     <div class="hist">${bars}</div>`;
 }
-
-async function startCapture(): Promise<void> {
-  mic = await openMic();
-  await recorder.start(mic.stream);
-  phase = "recording";
-  recordBtn.textContent = "Stop";
-  recordBtn.classList.add("recording");
-}
-
-function beginModeB(): void {
-  // TOEFL-like flow: show the prompt, prep countdown, then record against the clock.
-  phase = "prep";
-  recordBtn.textContent = "Cancel";
-  const prompt = promptSelect.selectedOptions[0];
-  if (prompt && prompt.value) {
-    referenceEl.textContent = prompt.dataset.body ?? "";
-    referenceEl.hidden = false;
-  }
-  countdown(secondsFrom(prepInput, 15), "Prep", () => {
-    startCapture()
-      .then(() => {
-        countdown(secondsFrom(recordInput, 45), "Recording", () => {
-          void stopRecording().catch((err: unknown) =>
-            setStatus(`<span class="warn">${String(err)}</span>`),
-          );
-        });
-      })
-      .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
-  });
-}
-
-async function stopRecording(): Promise<void> {
-  if (!mic) return;
-  clearCountdown();
-  const wav = await recorder.stop();
-  const settings = mic.settings;
-  closeMic(mic);
-  mic = null;
-  phase = "idle";
-  recordBtn.textContent = "Record";
-  recordBtn.classList.remove("recording");
-
-  const mode = currentMode();
-  const textId = mode === "read_aloud" ? Number(textSelect.value) : null;
-  const promptId = mode === "spontaneous" ? Number(promptSelect.value) || null : null;
-  setStatus("Uploading & analysing…");
-  const session =
-    mode === "read_aloud"
-      ? await createSessionWithText(mode, textId || null)
-      : await createSpontaneousSession(promptId);
-  const result = await uploadRecording(session.id, wav, settings);
-
-  const v = result.capture_verification;
-  const verdict = v.ok
-    ? `<span class="ok">capture verified: processing disabled</span>`
-    : `<span class="warn">capture problems:\n${v.problems.join("\n")}</span>`;
-  setStatus(
-    `Recording ${result.id} stored (${(result.duration_ms / 1000).toFixed(1)} s).\n${verdict}`,
-  );
-
-  const analysis = await getAnalysis(result.id);
-  renderAnalysis(analysis);
-  resultEl.innerHTML = "";
-  if (mode === "read_aloud" && textId) {
-    renderReading(resultEl, await getReading(result.id), analysis);
-  } else if (mode === "spontaneous") {
-    renderSpeaking(resultEl, await getSpeaking(result.id));
-  }
-  await refreshSessions();
-}
-
-function cancelModeB(): void {
-  clearCountdown();
-  if (mic) {
-    closeMic(mic);
-    mic = null;
-  }
-  phase = "idle";
-  recordBtn.textContent = "Record";
-  recordBtn.classList.remove("recording");
-  setStatus("Cancelled.");
-}
-
-recordBtn.addEventListener("click", () => {
-  if (phase === "prep") {
-    cancelModeB();
-    return;
-  }
-  if (phase === "recording") {
-    stopRecording().catch((err: unknown) =>
-      setStatus(`<span class="warn">${String(err)}</span>`),
-    );
-    return;
-  }
-  if (currentMode() === "spontaneous") {
-    beginModeB();
-  } else {
-    startCapture()
-      .then(() => setStatus("Recording…"))
-      .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
-  }
-});
-modeSelect.addEventListener("change", updateModeUi);
-textSelect.addEventListener("change", updateModeUi);
-
-textForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const data = new FormData(textForm);
-  createText(
-    String(data.get("title") ?? ""),
-    String(data.get("body") ?? ""),
-    String(data.get("difficulty") ?? "") || null,
-  )
-    .then(() => {
-      textForm.reset();
-      return refreshTexts();
-    })
-    .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
-});
-
-promptForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const data = new FormData(promptForm);
-  createPrompt(
-    String(data.get("title") ?? ""),
-    String(data.get("body") ?? ""),
-    String(data.get("difficulty") ?? "") || null,
-  )
-    .then(() => {
-      promptForm.reset();
-      return refreshPrompts();
-    })
-    .catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
-});
-
-refreshTexts().catch(() => undefined);
-refreshPrompts().catch(() => undefined);
-refreshSessions().catch((err: unknown) => setStatus(`<span class="warn">${String(err)}</span>`));
-
-// --- Trends (M6): one mode at a time, never a combined view ---
-import { getTrends, renderTrends } from "./trends";
-
-const trendsEl = document.querySelector<HTMLDivElement>("#trends")!;
-const trendThreshold = document.querySelector<HTMLInputElement>("#trend-threshold")!;
-let trendMode: Mode = "read_aloud";
-
-function loadTrends(): void {
-  const t = trendThreshold.value === "" ? undefined : Number(trendThreshold.value);
-  getTrends(trendMode, t)
-    .then((r) => renderTrends(trendsEl, r))
-    .catch((err: unknown) => {
-      trendsEl.innerHTML = `<span class="warn">${String(err)}</span>`;
-    });
-}
-
-for (const btn of document.querySelectorAll<HTMLButtonElement>("#trend-a, #trend-b")) {
-  btn.addEventListener("click", () => {
-    trendMode = btn.dataset.mode as Mode;
-    loadTrends();
-  });
-}
-trendThreshold.addEventListener("change", loadTrends);
-loadTrends();

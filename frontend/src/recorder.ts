@@ -17,6 +17,13 @@ export class PcmRecorder {
     source.connect(worklet);
   }
 
+  async cancel(): Promise<void> {
+    if (this.context && this.context.state !== "closed")
+      await this.context.close();
+    this.context = null;
+    this.chunks = [];
+  }
+
   async stop(): Promise<Blob> {
     if (!this.context) throw new Error("recorder not started");
     const sampleRate = this.context.sampleRate;

@@ -6,7 +6,7 @@ test("record → upload → normalized recording stored with capture verificatio
 }) => {
   await page.goto("/");
 
-  await page.selectOption("#mode", "spontaneous");
+  await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0"); // skip the prep countdown in this smoke test
   await page.fill("#record-seconds", "30");
   await page.click("#record");
@@ -14,18 +14,24 @@ test("record → upload → normalized recording stored with capture verificatio
   await page.waitForTimeout(2000);
   await page.click("#record");
 
-  await expect(page.locator("#status")).toContainText("stored", { timeout: 15000 });
+  await expect(page.locator("#status")).toContainText("stored", {
+    timeout: 15000,
+  });
   // Capture verification must be surfaced either way (ok or problems listed).
-  await expect(page.locator("#status")).toContainText(/capture (verified|problems)/);
+  await expect(page.locator("#status")).toContainText(
+    /capture (verified|problems)/,
+  );
 
   // The session row appears with the chosen mode and default threshold.
   const row = page.locator("#sessions tbody tr").last();
-  await expect(row).toContainText("spontaneous");
+  await expect(row).toContainText("Spontaneous");
   await expect(row).toContainText("250 ms");
 });
 
 test("acoustic analysis panel renders after upload", async ({ page }) => {
   await page.goto("/");
+  await page.click("#mode-speaking");
+  await page.fill("#prep-seconds", "0");
   await page.click("#record");
   await page.waitForTimeout(1500);
   await page.click("#record");
@@ -38,13 +44,16 @@ test("acoustic analysis panel renders after upload", async ({ page }) => {
   await expect(page.locator("#analysis .histrow")).toHaveCount(4);
 });
 
-test("mode A reading flow renders marked-up passage", async ({ page, request }) => {
+test("mode A reading flow renders marked-up passage", async ({
+  page,
+  request,
+}) => {
   test.setTimeout(240000); // cold model load (CrisperWhisper + MMS_FA) happens server-side
   await request.post("/api/texts", {
     data: { title: "E2E Fox", body: "the quick brown fox" },
   });
   await page.goto("/");
-  await page.selectOption("#mode", "read_aloud");
+  await page.click("#mode-reading");
   await page.selectOption("#text-select", { label: "E2E Fox" });
   await expect(page.locator("#reference")).toContainText("the quick brown fox");
 
@@ -54,9 +63,15 @@ test("mode A reading flow renders marked-up passage", async ({ page, request }) 
 
   // Real ASR runs server-side; the fake-mic tone yields an arbitrary transcript, but
   // the passage must render every reference word with a diff class either way.
-  await expect(page.locator("#result .passage")).toBeVisible({ timeout: 120000 });
-  await expect(page.locator("#result .passage .w")).toHaveCount(4, { timeout: 5000 });
-  await expect(page.locator("#result .summary-strip")).toContainText("accuracy");
+  await expect(page.locator("#result .passage")).toBeVisible({
+    timeout: 120000,
+  });
+  await expect(page.locator("#result .passage .w")).toHaveCount(4, {
+    timeout: 5000,
+  });
+  await expect(page.locator("#result .summary-strip")).toContainText(
+    "accuracy",
+  );
 });
 
 test("mode B spontaneous flow: prep, timed recording, metrics and timeline", async ({
@@ -68,16 +83,20 @@ test("mode B spontaneous flow: prep, timed recording, metrics and timeline", asy
     data: { title: "E2E Prompt", body: "Describe your favourite meal." },
   });
   await page.goto("/");
-  await page.selectOption("#mode", "spontaneous");
+  await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "1");
   await page.fill("#record-seconds", "5");
   await page.selectOption("#prompt-select", { label: "E2E Prompt" });
 
   await page.click("#record");
   await expect(page.locator("#reference")).toContainText("favourite meal");
-  await expect(page.locator("#status")).toContainText("Recording", { timeout: 10000 });
+  await expect(page.locator("#status")).toContainText("Recording", {
+    timeout: 10000,
+  });
   // auto-stops after the 5 s record window, then uploads and analyses
-  await expect(page.locator("#result .timeline")).toBeVisible({ timeout: 180000 });
+  await expect(page.locator("#result .timeline")).toBeVisible({
+    timeout: 180000,
+  });
   await expect(page.locator("#result")).toContainText("Mean length of run");
   await expect(page.locator("#result")).toContainText("Speech rate");
   await expect(page.locator("#result h2")).toContainText("E2E Prompt");
@@ -86,16 +105,21 @@ test("mode B spontaneous flow: prep, timed recording, metrics and timeline", asy
 test("repair metrics panel shows confidence badges", async ({ page }) => {
   test.setTimeout(240000);
   await page.goto("/");
-  await page.selectOption("#mode", "spontaneous");
+  await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0");
   await page.fill("#record-seconds", "4");
   await page.click("#record");
-  await expect(page.locator("#result .timeline")).toBeVisible({ timeout: 180000 });
+  await expect(page.locator("#result .timeline")).toBeVisible({
+    timeout: 180000,
+  });
   await expect(page.locator("#result")).toContainText("Filled pauses");
   await expect(page.locator("#result .conf").first()).toBeVisible();
 });
 
-test("trends views are strictly segregated by mode", async ({ page, request }) => {
+test("trends views are strictly segregated by mode", async ({
+  page,
+  request,
+}) => {
   test.setTimeout(240000);
   // Seed a real speech recording via the API (a fake-mic tone yields no transcript,
   // so word-based Mode B metrics would legitimately be absent).

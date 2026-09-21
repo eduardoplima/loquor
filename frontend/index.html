@@ -3,191 +3,288 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>loquor</title>
-    <style>
-      body {
-        font-family: system-ui, sans-serif;
-        max-width: 46rem;
-        margin: 2rem auto;
-        padding: 0 1rem;
-        line-height: 1.5;
-      }
-      button {
-        font-size: 1rem;
-        padding: 0.4rem 1rem;
-      }
-      #record.recording {
-        background: #c0392b;
-        color: white;
-      }
-      .warn { color: #c0392b; }
-      .ok { color: #27ae60; }
-      #status { margin-top: 1rem; white-space: pre-wrap; }
-      #reference {
-        font-size: 1.25rem;
-        line-height: 1.9;
-        background: #f8f6f0;
-        border: 1px solid #e0dcd0;
-        border-radius: 6px;
-        padding: 1rem 1.25rem;
-        margin-top: 1rem;
-      }
-      table { border-collapse: collapse; margin-top: 1rem; }
-      td, th {
-        border: 1px solid #ccc;
-        padding: 0.25rem 0.6rem;
-        text-align: left;
-      }
-      .histrow { display: flex; align-items: center; gap: 0.5rem; margin: 0.15rem 0; }
-      .histlabel { width: 7rem; text-align: right; font-variant-numeric: tabular-nums; }
-      .histbar { display: inline-block; height: 0.9rem; background: #3498db; min-width: 1px; }
-      .hist { margin-top: 0.75rem; max-width: 24rem; }
-
-      /* Mode A markup */
-      .passage { font-size: 1.25rem; line-height: 2.1; }
-      .w { padding: 0.05rem 0.15rem; border-radius: 3px; cursor: default; }
-      .w[data-start] { cursor: pointer; }
-      .w-suspect { background: #fdf3d0; }
-      .w-bad { background: #fadcd9; }
-      .w-substitute { background: #f5b7b1; text-decoration: underline wavy #c0392b; }
-      .w-skip { text-decoration: line-through; color: #999; }
-      .w-insert { color: #8e44ad; font-style: italic; }
-      .w-active { outline: 2px solid #2980b9; }
-      .gap { color: #b03a2e; font-size: 0.8em; vertical-align: super; }
-      .legend { font-size: 0.85rem; color: #555; }
-      .summary-strip strong { font-variant-numeric: tabular-nums; }
-
-      /* Mode B timeline */
-      .timeline {
-        position: relative;
-        height: 2rem;
-        background: #eee;
-        border-radius: 4px;
-        overflow: hidden;
-        margin: 0.5rem 0;
-      }
-      .timeline span { position: absolute; top: 0; bottom: 0; }
-      .tl-speech { background: #7fb3d5; }
-      .tl-mid { background: #c0392b; }
-      .tl-end { background: #27ae60; }
-      .tl-edge { background: #aab7b8; }
-      .tl-gap { background: #d5d8dc; }
-      .tl-key {
-        display: inline-block;
-        width: 0.9rem;
-        height: 0.9rem;
-        vertical-align: -0.1rem;
-        border-radius: 2px;
-      }
-      .transcript {
-        background: #f8f6f0;
-        border: 1px solid #e0dcd0;
-        border-radius: 6px;
-        padding: 0.75rem 1rem;
-      }
-      #timer-config input { width: 3.2rem; }
-      .conf {
-        padding: 0.05rem 0.45rem;
-        border-radius: 8px;
-        font-size: 0.8rem;
-        cursor: help;
-      }
-      .conf-medium { background: #fdf3d0; }
-      .conf-low { background: #fadcd9; }
-
-      /* Trends (M6) */
-      :root { --trend-line: #2563eb; }
-      .trend-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-        gap: 0.75rem;
-      }
-      .trend-card {
-        border: 1px solid #e0dcd0;
-        border-radius: 6px;
-        padding: 0.5rem 0.75rem;
-      }
-      .trend-label { font-size: 0.8rem; color: #555; }
-      .trend-last {
-        font-size: 1.3rem;
-        font-variant-numeric: tabular-nums;
-        margin: 0.1rem 0 0.25rem;
-      }
-      #trend-threshold { width: 4.5rem; }
-
-      details { margin-top: 2rem; }
-      #text-form input, #text-form textarea,
-      #prompt-form input, #prompt-form textarea {
-        display: block;
-        width: 100%;
-        margin: 0.3rem 0;
-        font: inherit;
-        box-sizing: border-box;
-      }
-    </style>
+    <meta name="theme-color" content="#214f43" />
+    <title>Loquor — speaking dashboard</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
-    <h1>loquor</h1>
-    <p>
-      <label>
-        Mode:
-        <select id="mode">
-          <option value="read_aloud">A — read-aloud</option>
-          <option value="spontaneous">B — spontaneous</option>
+    <header class="site-header">
+      <a class="brand" href="#practice" aria-label="Loquor home"
+        ><img src="/loquor-logo.svg" alt="loquor" width="166" height="44"
+      /></a>
+      <nav aria-label="Main navigation">
+        <a href="#practice">Practice</a><a href="#library">Library</a>
+      </nav>
+      <span class="local-note"><span class="dot"></span> Local workspace</span>
+      <label class="language-picker" for="language-select">
+        <span class="sr-only">Practice language</span>
+        <select id="language-select" aria-label="Practice language">
+          <option value="en">🇬🇧 English</option>
+          <option value="fr">🇫🇷 Français</option>
         </select>
       </label>
-      <select id="text-select"></select>
-      <select id="prompt-select" hidden></select>
-      <button id="record">Record</button>
-      <span id="timer-config" hidden>
-        <label>prep <input id="prep-seconds" type="number" value="15" min="0" max="60" /> s</label>
-        <label>record <input id="record-seconds" type="number" value="45" min="5" max="300" /> s</label>
-      </span>
-    </p>
-    <div id="reference" hidden></div>
-    <div id="status"></div>
-    <div id="result"></div>
-    <div id="analysis"></div>
-
-    <details>
-      <summary>Prompt library</summary>
-      <form id="prompt-form">
-        <input name="title" placeholder="Title" required />
-        <textarea name="body" placeholder="Question (self-written only, not ETS material)"
-                  rows="3" required></textarea>
-        <input name="difficulty" placeholder="Difficulty (optional)" />
-        <button type="submit">Add prompt</button>
-      </form>
-    </details>
-
-    <details>
-      <summary>Text library</summary>
-      <form id="text-form">
-        <input name="title" placeholder="Title" required />
-        <textarea name="body" placeholder="Passage body (public-domain / self-written only)"
-                  rows="5" required></textarea>
-        <input name="difficulty" placeholder="Difficulty (optional)" />
-        <button type="submit">Add text</button>
-      </form>
-    </details>
-
-    <h2>Trends</h2>
-    <p>
-      <button id="trend-a" data-mode="read_aloud">Mode A</button>
-      <button id="trend-b" data-mode="spontaneous">Mode B</button>
-      <label>threshold
-        <input id="trend-threshold" type="number" min="100" max="2000" step="50"
-               placeholder="session" /> ms</label>
-    </p>
-    <div id="trends"></div>
-
-    <h2>Sessions</h2>
-    <table id="sessions">
-      <thead>
-        <tr><th>id</th><th>mode</th><th>threshold</th><th>created</th></tr>
-      </thead>
-      <tbody></tbody>
-    </table>
+    </header>
+    <main>
+      <section id="practice" class="dashboard" aria-labelledby="practice-title">
+        <div class="dashboard-heading">
+          <div>
+            <p class="eyebrow">Speaking dashboard</p>
+            <h1 id="practice-title">Practice, then notice.</h1>
+          </div>
+          <div class="mode-switch">
+            <div class="segmented" role="group" aria-label="Practice mode">
+              <button
+                id="mode-reading"
+                data-mode="read_aloud"
+                aria-pressed="true"
+              >
+                Read aloud</button
+              ><button
+                id="mode-speaking"
+                data-mode="spontaneous"
+                aria-pressed="false"
+              >
+                Spontaneous
+              </button>
+            </div>
+            <span id="mode-hint"
+              >Start with the words. Make them your own.</span
+            >
+          </div>
+        </div>
+        <div class="dashboard-grid">
+          <article class="practice-card" aria-labelledby="passage-title">
+            <div class="card-kicker">
+              <span class="eyebrow" id="passage-label"
+                >Your reading passage</span
+              ><span id="word-count"></span>
+            </div>
+            <h2 id="passage-title">A place for your next read</h2>
+            <div id="reference" class="reference" hidden></div>
+            <div id="empty-reading" class="empty-reading">
+              <img src="/loquor-mark.svg" width="50" height="50" alt="" />
+              <h3>Choose a text to begin.</h3>
+              <p>Add passages in your library below.</p>
+              <a class="button" href="#text-form"
+                >Add your first text <span aria-hidden="true">↗</span></a
+              >
+            </div>
+            <div class="sheet-footer">
+              <span id="sheet-tip"
+                >Read at your own pace. Pauses are part of the practice.</span
+              ><span aria-hidden="true">✧</span>
+            </div>
+          </article>
+          <aside class="session-panel" aria-labelledby="session-title">
+            <p class="eyebrow">New attempt</p>
+            <h2 id="session-title">One passage at a time.</h2>
+            <p id="session-description">
+              Read the text aloud. We’ll help you hear the details.
+            </p>
+            <div id="reading-picker">
+              <label for="text-select">Text</label
+              ><select id="text-select"></select>
+            </div>
+            <div id="speaking-picker" hidden>
+              <label for="prompt-select">Prompt</label
+              ><select id="prompt-select"></select>
+            </div>
+            <div id="timer-config" hidden>
+              <label for="prep-seconds"
+                >Prep (s)<input
+                  id="prep-seconds"
+                  type="number"
+                  value="15"
+                  min="0"
+                  max="60" /></label
+              ><label for="record-seconds"
+                >Record (s)<input
+                  id="record-seconds"
+                  type="number"
+                  value="45"
+                  min="5"
+                  max="300"
+              /></label>
+            </div>
+            <div class="recording-display">
+              <span class="record-indicator" aria-hidden="true"></span
+              ><span id="recording-label">Ready when you are</span>
+              <div id="elapsed" aria-hidden="true">00:00</div>
+              <div class="sound-bars" aria-hidden="true">
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                ><i></i><i></i><i></i>
+              </div>
+            </div>
+            <button id="record" class="primary" disabled>Start reading</button>
+            <div
+              id="status"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              Choose a text to begin.
+            </div>
+          </aside>
+          <section class="analytics-card" aria-labelledby="analytics-title">
+            <div class="analytics-heading">
+              <div>
+                <p class="eyebrow">Your history</p>
+                <h2 id="analytics-title">All attempts</h2>
+              </div>
+              <label for="trend-threshold"
+                >Pause threshold<input
+                  id="trend-threshold"
+                  type="number"
+                  min="100"
+                  max="2000"
+                  step="50"
+                  placeholder="Session"
+              /></label>
+            </div>
+            <div class="progress-toolbar">
+              <div class="segmented" role="group" aria-label="History mode">
+                <button id="trend-a" data-mode="read_aloud" aria-pressed="true">
+                  Read aloud</button
+                ><button
+                  id="trend-b"
+                  data-mode="spontaneous"
+                  aria-pressed="false"
+                >
+                  Spontaneous
+                </button>
+              </div>
+            </div>
+            <div id="trends" aria-live="polite"></div>
+            <details class="session-history" open>
+              <summary>Recent sessions</summary>
+              <div class="table-scroll">
+                <table id="sessions">
+                  <thead>
+                    <tr>
+                      <th>Session</th>
+                      <th>Language</th>
+                      <th>Practice</th>
+                      <th>Pause</th>
+                      <th>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+        </div>
+        <section
+          id="result"
+          class="result-panel"
+          aria-label="Practice results"
+        ></section>
+        <details id="acoustic-details" class="acoustic-details" hidden>
+          <summary>Explore acoustic details</summary>
+          <div id="analysis"></div>
+        </details>
+      </section>
+      <section
+        id="session-page"
+        class="session-page"
+        hidden
+        aria-labelledby="session-page-title"
+      >
+        <button id="back-to-dashboard" class="back-button" type="button">
+          ← Dashboard
+        </button>
+        <div class="session-page-heading">
+          <div>
+            <p class="eyebrow">Saved attempt</p>
+            <h1 id="session-page-title">Session</h1>
+            <p id="session-page-meta" class="muted"></p>
+          </div>
+          <span id="session-page-status" class="session-badge"></span>
+        </div>
+        <section
+          id="session-result"
+          class="result-panel"
+          aria-label="Saved session analysis"
+        ></section>
+        <details id="session-acoustic-details" class="acoustic-details" hidden>
+          <summary>Explore acoustic details</summary>
+          <div id="session-analysis"></div>
+        </details>
+      </section>
+      <section
+        id="library"
+        class="library-drawer"
+        aria-labelledby="library-title"
+      >
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Manage content</p>
+            <h2 id="library-title">Library</h2>
+          </div>
+          <p>Keep texts and prompts ready for your next attempt.</p>
+        </div>
+        <div class="library-grid">
+          <form id="text-form" class="library-card">
+            <span class="eyebrow">01 / Read aloud</span>
+            <h3>Add a reading text</h3>
+            <label for="text-title">Title</label
+            ><input
+              id="text-title"
+              name="title"
+              placeholder="A title you’ll remember"
+              required
+            /><label for="text-body">Passage</label
+            ><textarea
+              id="text-body"
+              name="body"
+              placeholder="Paste your own writing or a public-domain passage…"
+              rows="4"
+              required
+            ></textarea
+            ><label for="text-difficulty"
+              >Difficulty <span class="optional">(optional)</span></label
+            ><input
+              id="text-difficulty"
+              name="difficulty"
+              placeholder="e.g. Intermediate"
+            /><button type="submit">
+              Add text <span aria-hidden="true">↗</span>
+            </button>
+          </form>
+          <form id="prompt-form" class="library-card">
+            <span class="eyebrow">02 / Spontaneous</span>
+            <h3>Add a speaking prompt</h3>
+            <label for="prompt-title">Title</label
+            ><input
+              id="prompt-title"
+              name="title"
+              placeholder="A topic to explore"
+              required
+            /><label for="prompt-body">Question</label
+            ><textarea
+              id="prompt-body"
+              name="body"
+              placeholder="What is a small habit that changed your day?"
+              rows="4"
+              required
+            ></textarea
+            ><label for="prompt-difficulty"
+              >Difficulty <span class="optional">(optional)</span></label
+            ><input
+              id="prompt-difficulty"
+              name="difficulty"
+              placeholder="e.g. Intermediate"
+            /><button type="submit">
+              Add prompt <span aria-hidden="true">↗</span>
+            </button>
+          </form>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>loquor <span class="footer-meaning">/ Latin, “I speak”</span></span
+      ><span>Make room for your voice.</span>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

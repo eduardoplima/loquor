@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+import { escapeHtml } from "./ui";
 import type { Mode } from "./api";
 
 export interface TrendPoint {
@@ -12,7 +14,10 @@ export interface TrendsResult {
   series: Record<string, TrendPoint[]>;
 }
 
-export async function getTrends(mode: Mode, thresholdMs?: number): Promise<TrendsResult> {
+export async function getTrends(
+  mode: Mode,
+  thresholdMs?: number,
+): Promise<TrendsResult> {
   const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
   const resp = await fetch(`/api/trends/${mode}${q}`);
   if (!resp.ok) throw new Error(`${resp.status} ${await resp.text()}`);
@@ -58,18 +63,22 @@ function sparkline(points: TrendPoint[]): string {
   const max = Math.max(...values);
   const span = max - min || 1;
   const x = (i: number) =>
-    points.length === 1 ? W / 2 : PAD + (i * (W - 2 * PAD)) / (points.length - 1);
+    points.length === 1
+      ? W / 2
+      : PAD + (i * (W - 2 * PAD)) / (points.length - 1);
   const y = (v: number) => H - PAD - ((v - min) / span) * (H - 2 * PAD);
-  const path = points.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+  const path = points
+    .map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`)
+    .join(" ");
   const dots = points
     .map(
       (p, i) =>
         `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="4"
-           fill="var(--trend-line)"><title>${p.created_at.slice(0, 16)}
+           fill="var(--trend-line)"><title>${escapeHtml(p.created_at.slice(0, 16))}
 ${p.value.toFixed(3)}</title></circle>`,
     )
     .join("");
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img">
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${t("Metric values over successive practice sessions")}">
     <line x1="${PAD}" y1="${H - PAD}" x2="${W - PAD}" y2="${H - PAD}"
           stroke="#e5e2da" stroke-width="1"/>
     <polyline points="${path}" fill="none" stroke="var(--trend-line)" stroke-width="2"
@@ -78,21 +87,27 @@ ${p.value.toFixed(3)}</title></circle>`,
   </svg>`;
 }
 
-export function renderTrends(container: HTMLElement, result: TrendsResult): void {
+export function renderTrends(
+  container: HTMLElement,
+  result: TrendsResult,
+): void {
   const cards = LABELS[result.mode]
     .filter(([key]) => (result.series[key] ?? []).length > 0)
     .map(([key, label]) => {
       const points = result.series[key];
       const last = points[points.length - 1].value;
       return `<div class="trend-card">
-        <div class="trend-label">${label}</div>
+        <div class="trend-label">${t(label)}</div>
         <div class="trend-last">${last.toFixed(2)}</div>
         ${sparkline(points)}
       </div>`;
     })
     .join("");
-  const title = result.mode === "read_aloud" ? "Mode A — read-aloud" : "Mode B — spontaneous";
+  const title =
+    result.mode === "read_aloud"
+      ? "Mode A — read-aloud"
+      : "Mode B — spontaneous";
   container.innerHTML = cards
-    ? `<h3>${title}</h3><div class="trend-grid">${cards}</div>`
-    : `<h3>${title}</h3><p>No recordings yet in this mode.</p>`;
+    ? `<h3>${t(title)}</h3><div class="trend-grid">${cards}</div>`
+    : `<h3>${t(title)}</h3><p class="empty-progress">${t("Your progress starts with one recording.")}<br />${t("No recordings yet in this mode. Practise a little, then come back to see your rhythm take shape.")}</p>`;
 }

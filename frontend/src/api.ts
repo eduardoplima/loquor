@@ -1,10 +1,17 @@
 export type Mode = "read_aloud" | "spontaneous";
+export type Language = "en" | "fr";
 
 export interface SessionInfo {
   id: number;
   mode: Mode;
+  language: Language;
   pause_threshold_ms: number;
   created_at: string;
+  recording_id: number | null;
+}
+
+export interface SessionDetail extends SessionInfo {
+  duration_ms: number | null;
 }
 
 export interface UploadResult {
@@ -19,17 +26,21 @@ async function checkOk(resp: Response): Promise<Response> {
   return resp;
 }
 
-export async function createSession(mode: Mode): Promise<{ id: number }> {
+export async function createSession(mode: Mode, language: Language = "en"): Promise<{ id: number }> {
   const resp = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({ mode, language }),
   });
   return (await checkOk(resp)).json();
 }
 
 export async function listSessions(): Promise<SessionInfo[]> {
   return (await checkOk(await fetch("/api/sessions"))).json();
+}
+
+export async function getSession(sessionId: number): Promise<SessionDetail> {
+  return (await checkOk(await fetch(`/api/sessions/${sessionId}`))).json();
 }
 
 export async function uploadRecording(
@@ -79,7 +90,9 @@ export async function getAnalysis(
   thresholdMs?: number,
 ): Promise<AnalysisResult> {
   const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
-  return (await checkOk(await fetch(`/api/recordings/${recordingId}/analysis${q}`))).json();
+  return (
+    await checkOk(await fetch(`/api/recordings/${recordingId}/analysis${q}`))
+  ).json();
 }
 
 export interface TextItem {
@@ -87,6 +100,7 @@ export interface TextItem {
   title: string;
   body: string;
   difficulty: string | null;
+  language: Language;
 }
 
 export interface ReadingWord {
@@ -111,19 +125,20 @@ export interface ReadingResult {
   };
 }
 
-export async function listTexts(): Promise<TextItem[]> {
-  return (await checkOk(await fetch("/api/texts"))).json();
+export async function listTexts(language: Language = "en"): Promise<TextItem[]> {
+  return (await checkOk(await fetch(`/api/texts?language=${language}`))).json();
 }
 
 export async function createText(
   title: string,
   body: string,
   difficulty: string | null,
+  language: Language = "en",
 ): Promise<{ id: number }> {
   const resp = await fetch("/api/texts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title, body, difficulty }),
+    body: JSON.stringify({ title, body, difficulty, language }),
   });
   return (await checkOk(resp)).json();
 }
@@ -131,17 +146,22 @@ export async function createText(
 export async function createSessionWithText(
   mode: Mode,
   textId: number | null,
+  language: Language = "en",
 ): Promise<{ id: number }> {
   const resp = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(textId === null ? { mode } : { mode, text_id: textId }),
+    body: JSON.stringify(
+      textId === null ? { mode, language } : { mode, text_id: textId, language },
+    ),
   });
   return (await checkOk(resp)).json();
 }
 
 export async function getReading(recordingId: number): Promise<ReadingResult> {
-  return (await checkOk(await fetch(`/api/recordings/${recordingId}/reading`))).json();
+  return (
+    await checkOk(await fetch(`/api/recordings/${recordingId}/reading`))
+  ).json();
 }
 
 export function audioUrl(recordingId: number): string {
@@ -179,34 +199,114 @@ export interface SpeakingResult {
   duration_ms: number;
 }
 
-export async function listPrompts(): Promise<TextItem[]> {
-  return (await checkOk(await fetch("/api/prompts"))).json();
+export async function listPrompts(language: Language = "en"): Promise<TextItem[]> {
+  return (await checkOk(await fetch(`/api/prompts?language=${language}`))).json();
 }
 
 export async function createPrompt(
   title: string,
   body: string,
   difficulty: string | null,
+  language: Language = "en",
 ): Promise<{ id: number }> {
   const resp = await fetch("/api/prompts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title, body, difficulty }),
+    body: JSON.stringify({ title, body, difficulty, language }),
   });
   return (await checkOk(resp)).json();
 }
 
-export async function createSpontaneousSession(promptId: number | null): Promise<{ id: number }> {
+export async function createSpontaneousSession(
+  promptId: number | null,
+  language: Language = "en",
+): Promise<{ id: number }> {
   const resp = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(promptId === null ? { mode: "spontaneous" } : { mode: "spontaneous", prompt_id: promptId }),
+    body: JSON.stringify(
+      promptId === null
+        ? { mode: "spontaneous", language }
+        : { mode: "spontaneous", prompt_id: promptId, language },
+    ),
   });
   return (await checkOk(resp)).json();
 }
 
-export async function getSpeaking(recordingId: number): Promise<SpeakingResult> {
-  return (await checkOk(await fetch(`/api/recordings/${recordingId}/speaking`))).json();
+export async function getSpeaking(
+  recordingId: number,
+): Promise<SpeakingResult> {
+  return (
+    await checkOk(await fetch(`/api/recordings/${recordingId}/speaking`))
+  ).json();
+}
+
+export interface PronunciationPhone {
+  phone: string;
+  ipa: string;
+  start_ms: number;
+  end_ms: number;
+  score: number;
+  error_probability: number;
+  gop: number;
+}
+
+export interface PronunciationWord {
+  playback_start_ms?: number | null;
+  playback_end_ms?: number | null;
+  position: number;
+  word: string;
+  status: "experimental" | "not_assessed";
+  reason: string | null;
+  score: number | null;
+  start_ms: number | null;
+  end_ms: number | null;
+  phones: PronunciationPhone[];
+  expected_phones?: string[];
+  heard_phones?: string[];
+}
+
+export interface PronunciationResult {
+  score_kind?: "model_prediction" | "phoneme_similarity";
+  recognized_ipa?: string | null;
+  model_version: string;
+  target_accent: string;
+  calibration: string;
+  transcript: string;
+  words: PronunciationWord[];
+  caveat: string;
+}
+
+export class PronunciationError extends Error {
+  constructor(public code: string, message: string) { super(message); }
+}
+
+export async function assessPronunciation(
+  recordingId: number,
+  transcript?: string,
+): Promise<PronunciationResult> {
+  const resp = await fetch(`/api/recordings/${recordingId}/pronunciation`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(transcript ? { transcript } : {}),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null);
+    const detail = body?.detail;
+    throw new PronunciationError(
+      typeof detail?.code === "string" ? detail.code : "processing_failed",
+      typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : `Assessment failed (${resp.status})`,
+    );
+  }
+  return resp.json();
+}
+
+export async function getSavedPronunciation(
+  recordingId: number,
+): Promise<PronunciationResult | null> {
+  const resp = await fetch(`/api/recordings/${recordingId}/pronunciation`);
+  if (resp.status === 404) return null;
+  return (await checkOk(resp)).json();
 }
 
 export interface RepairMetric {

@@ -36,3 +36,30 @@ def test_a_type_error_inside_the_engine_is_not_retried_without_the_language() ->
     with pytest.raises(TypeError, match="engine bug"):
         transcribe_words(transcriber, Path("x.wav"), "fr")
     assert transcriber.calls == 1
+
+
+def test_two_threads_asking_for_the_model_load_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+    from functools import lru_cache
+
+    from loquor import asr
+
+    loads: list[int] = []
+
+    @lru_cache(maxsize=1)
+    def slow_model() -> object:
+        loads.append(1)
+        time.sleep(0.1)
+        return object()
+
+    monkeypatch.setattr(asr, "_model", slow_model)
+    results: list[object] = []
+    threads = [threading.Thread(target=lambda: results.append(asr.shared_model()))
+               for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(loads) == 1
+    assert len({id(r) for r in results}) == 1

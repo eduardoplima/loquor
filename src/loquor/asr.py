@@ -6,6 +6,7 @@ CrisperWhisper 2.0 (transformers backend). Verified on this machine (M3 Pro, 202
 - Word timestamps on the fixture landed within -98..+8 ms of known gap boundaries.
 """
 
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -42,9 +43,23 @@ def _model() -> Any:
     return CrisperWhisperModel(MODEL_NAME, device="cpu", compute_type="float32")
 
 
+_model_lock = threading.Lock()
+
+
+def shared_model() -> Any:
+    """lru_cache does not lock while it computes: two threads arriving together (the game's
+    warm-up and a first turn) would each load the model. The second one waits here instead."""
+    with _model_lock:
+        return _model()
+
+
 class CrisperWhisperTranscriber:
+    def warm_up(self) -> None:
+        """Load the model now rather than inside the first request that needs it."""
+        shared_model()
+
     def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]:
-        result = _model().transcribe(
+        result = shared_model().transcribe(
             str(wav_path),
             language=language,
             word_timestamps=True,

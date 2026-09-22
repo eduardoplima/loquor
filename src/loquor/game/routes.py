@@ -66,6 +66,8 @@ def _view_json(view: GameView) -> dict[str, object]:
                 for s in view.segments
             ],
         }
+    if view.timings_ms:
+        body["timings_ms"] = view.timings_ms
     if view.verification is not None:
         body["capture_verification"] = {
             "ok": view.verification.ok, "problems": view.verification.problems,

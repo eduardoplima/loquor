@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from loquor.audio.normalize import ANALYSIS_SAMPLE_RATE
+from loquor.loading import heavy_load
 from loquor.modea.word_diff import normalize_word
 
 
@@ -30,10 +31,11 @@ class ReferenceAligner(Protocol):
 
 @lru_cache(maxsize=1)
 def _bundle() -> tuple[Any, dict[str, int]]:
-    import torchaudio
+    with heavy_load():
+        import torchaudio
 
-    bundle = torchaudio.pipelines.MMS_FA
-    return bundle.get_model(with_star=False), bundle.get_dict(star=None)
+        bundle = torchaudio.pipelines.MMS_FA
+        return bundle.get_model(with_star=False), bundle.get_dict(star=None)
 
 
 class MMSAligner:

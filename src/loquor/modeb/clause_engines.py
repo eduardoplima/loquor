@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Protocol
 
+from loquor.loading import heavy_load
 from loquor.metrics.repair import _is_filler
 
 PUNCTUATION_MODEL = "oliverguhr/fullstop-punctuation-multilang-large"
@@ -60,17 +61,19 @@ def _clean_for_nlp(word: str) -> str:
 
 @lru_cache(maxsize=1)
 def _punct_pipeline() -> Any:
-    from transformers import pipeline
+    with heavy_load():
+        from transformers import pipeline
 
-    return pipeline("token-classification", model=PUNCTUATION_MODEL,
-                    aggregation_strategy="none")
+        return pipeline("token-classification", model=PUNCTUATION_MODEL,
+                        aggregation_strategy="none")
 
 
 @lru_cache(maxsize=1)
 def _nlp() -> Any:
-    import spacy
+    with heavy_load():
+        import spacy
 
-    return spacy.load(SPACY_MODEL, disable=["ner", "lemmatizer"])
+        return spacy.load(SPACY_MODEL, disable=["ner", "lemmatizer"])
 
 
 class FullstopSpacyAnnotator:

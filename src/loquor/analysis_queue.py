@@ -34,8 +34,8 @@ class InlineAnalysisQueue:
 
 
 class ThreadAnalysisQueue:
-    def __init__(self) -> None:
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loquor-analysis")
+    def __init__(self, name: str = "loquor-analysis") -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
 
     def submit(self, job: Job) -> None:
         self._executor.submit(_logged, job)

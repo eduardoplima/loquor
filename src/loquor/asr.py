@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
+from loquor.loading import heavy_load
+
 MODEL_NAME = "nyralabs/CrisperWhisper2.0_turbo"
 
 
@@ -49,7 +51,7 @@ _model_lock = threading.Lock()
 def shared_model() -> Any:
     """lru_cache does not lock while it computes: two threads arriving together (the game's
     warm-up and a first turn) would each load the model. The second one waits here instead."""
-    with _model_lock:
+    with _model_lock, heavy_load():
         return _model()
 
 

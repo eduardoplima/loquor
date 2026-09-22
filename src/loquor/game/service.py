@@ -11,8 +11,9 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from loquor.game.worker import analyze_turn, words_to_json
 from loquor.ingest import ingest_recording
 from loquor.modea.align import ReferenceAligner
 from loquor.modeb.clause_engines import ClauseAnnotator
-from loquor.models import NARRATOR, Character, ScenarioSpec, Session, Turn, VoiceSlot
+from loquor.models import NARRATOR, Character, Language, ScenarioSpec, Session, Turn, VoiceSlot
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,9 @@ class GameView:
     scene_status: str | None = None
     segments: tuple[SegmentView, ...] = ()
     verification: CaptureVerification | None = None
+    # Milliseconds per stage of this request. Latency is the thing most likely to spoil the
+    # game, so every reply says where its time went. Numbers only, never what was said.
+    timings_ms: dict[str, int] = field(default_factory=dict)
 
 
 def scenario_of(session: Session) -> ScenarioSpec:
@@ -80,6 +84,17 @@ def _voice_slot(scenario: ScenarioSpec, speaker: str) -> VoiceSlot:
         if character.id == speaker:
             return character.voice_slot
     return NARRATOR
+
+
+class _Stopwatch:
+    def __init__(self) -> None:
+        self.laps: dict[str, int] = {}
+        self._mark = time.perf_counter()
+
+    def lap(self, name: str) -> None:
+        now = time.perf_counter()
+        self.laps[name] = round((now - self._mark) * 1000)
+        self._mark = now
 
 
 def _is_story(turn: Turn) -> bool:
@@ -98,6 +113,7 @@ class GameService:
         recordings_dir: Path,
         speech_dir: Path,
         queue: AnalysisQueue,
+        speech_queue: AnalysisQueue,
         get_gm: Callable[[], GameMaster],
         get_tts: Callable[[], SpeechSynthesizer],
         get_transcriber: Callable[[], Transcriber],
@@ -108,6 +124,9 @@ class GameService:
         self.recordings_dir = recordings_dir
         self.speech_dir = speech_dir
         self.queue = queue
+        self.speech_queue = speech_queue
+        self._segment_locks: dict[int, threading.Lock] = {}
+        self._segment_locks_guard = threading.Lock()
         self.get_gm = get_gm
         self.get_tts = get_tts
         self.get_transcriber = get_transcriber
@@ -123,11 +142,13 @@ class GameService:
         if scenario is None:
             raise GameNotFound("scenario not found")
         gm, tts = self.get_gm(), self.get_tts()
-        self._warm_up_asr()
+        self._warm_up(scenario.language)
+        watch = _Stopwatch()
         # Ask for the opening before anything is stored: no game master, no half-made game.
         opening = sanitize_reply(
             gm.reply(scenario.spec, [], 0, scenario.spec.max_player_turns), scenario.spec
         )
+        watch.lap("game_master")
         snapshot = {
             "scenario": asdict(scenario.spec),
             "game_master": gm.name,
@@ -139,7 +160,7 @@ class GameService:
         )
         session = db.get_session(conn, session_id)
         assert session is not None
-        return self._speak_reply(conn, session, scenario.spec, opening, turns_used=0)
+        return self._speak_reply(conn, session, scenario.spec, opening, 0, watch)
 
     def end(self, conn: sqlite3.Connection, session_id: int) -> str:
         session = self.game(conn, session_id)
@@ -167,15 +188,18 @@ class GameService:
         if story and story[-1].speaker_kind == "player":
             raise GameConflict("the last turn is still waiting for the game master: call advance")
 
+        watch = _Stopwatch()
         ingested = ingest_recording(
             conn, self.recordings_dir, session_id, audio, capture_settings
         )
+        watch.lap("ingest")
         speech_ms = sum(i.duration_ms for i in ingested.intervals if i.kind == "speech")
         words = (
             transcribe_words(self.get_transcriber(), ingested.wav_path, session.language)
             if speech_ms >= MIN_SPEECH_MS
             else []
         )
+        watch.lap("asr")
         if not words:
             # Kept as a turn so its recording is accounted for, but it is not part of the
             # story: the game master never hears about it and the player just tries again.
@@ -183,7 +207,9 @@ class GameService:
                 conn, session_id, ingested.recording_id, "no_speech", None, None, "skipped",
                 pre_record_gap_ms, replay_count,
             )
-            return self._no_speech(conn, session, ingested.verification)
+            return replace(
+                self._no_speech(conn, session, ingested.verification), timings_ms=watch.laps
+            )
 
         turn_id = db.create_player_turn(
             conn, session_id, ingested.recording_id, "spoken",
@@ -191,14 +217,18 @@ class GameService:
             pre_record_gap_ms, replay_count,
         )
         try:
-            return replace(self.advance(conn, session_id), verification=ingested.verification)
+            return replace(
+                self.advance(conn, session_id, watch), verification=ingested.verification
+            )
         finally:
             # Queued only now, reply or not: the analysis then runs while the player listens,
             # instead of competing with this request's game master call and voices. Measured:
             # a warm turn takes 2.4 s alone and 4.1 s next to a running analysis.
             self.enqueue_analysis(turn_id)
 
-    def advance(self, conn: sqlite3.Connection, session_id: int) -> GameView:
+    def advance(
+        self, conn: sqlite3.Connection, session_id: int, watch: _Stopwatch | None = None
+    ) -> GameView:
         """Make the game master answer the last player turn. Idempotent: if it already has,
         that answer is returned again and nobody is asked anything."""
         session = self.game(conn, session_id)
@@ -216,10 +246,13 @@ class GameService:
             else HistoryItem("player", t.text or "")
             for t in story
         ]
+        watch = watch or _Stopwatch()
+        watch.lap("_before_game_master")
         reply = sanitize_reply(
             self.get_gm().reply(scenario, history, used, scenario.max_player_turns), scenario
         )
-        return self._speak_reply(conn, session, scenario, reply, turns_used=used)
+        watch.lap("game_master")
+        return self._speak_reply(conn, session, scenario, reply, used, watch)
 
     # --- voices ----------------------------------------------------------------------------
 
@@ -228,28 +261,47 @@ class GameService:
         segment = db.get_segment(conn, segment_id)
         if segment is None:
             raise GameNotFound("segment not found")
-        if segment.audio_path is not None and Path(segment.audio_path).exists():
-            return Path(segment.audio_path)
-        turn = db.get_turn(conn, segment.turn_id)
-        assert turn is not None
-        session = db.get_session(conn, turn.session_id)
-        assert session is not None
-        return self._synthesize(conn, session, scenario_of(session), segment.id,
-                                segment.speaker, segment.text)
+        return self._voiced(conn, segment_id)
 
-    def _synthesize(
-        self, conn: sqlite3.Connection, session: Session, scenario: ScenarioSpec,
-        segment_id: int, speaker: str, text: str,
-    ) -> Path:
-        audio = self.get_tts().synthesize(text, _voice_slot(scenario, speaker), session.language)
-        path = self.speech_dir / f"{segment_id}.wav"
-        path.write_bytes(audio)
-        db.set_segment_audio(conn, segment_id, str(path), wav_duration_ms(audio))
-        return path
+    def _voiced(self, conn: sqlite3.Connection, segment_id: int) -> Path:
+        """The line's WAV, synthesising it if nobody has yet. The background worker and an
+        early request from the browser can want the same line at the same moment; the
+        per-line lock makes the second one wait and then find the first one's file."""
+        with self._segment_locks_guard:
+            lock = self._segment_locks.setdefault(segment_id, threading.Lock())
+        with lock:
+            segment = db.get_segment(conn, segment_id)
+            assert segment is not None
+            if segment.audio_path is not None and Path(segment.audio_path).exists():
+                return Path(segment.audio_path)
+            turn = db.get_turn(conn, segment.turn_id)
+            assert turn is not None
+            session = db.get_session(conn, turn.session_id)
+            assert session is not None
+            slot = _voice_slot(scenario_of(session), segment.speaker)
+            audio = self.get_tts().synthesize(segment.text, slot, session.language)
+            path = self.speech_dir / f"{segment_id}.wav"
+            path.write_bytes(audio)
+            db.set_segment_audio(conn, segment_id, str(path), wav_duration_ms(audio))
+            return path
+
+    def _voice_later(self, segment_ids: list[int]) -> None:
+        """On the speech worker, with its own connection: the app's is in autocommit mode
+        and shared by the request threads. A failure is logged and left: the line keeps its
+        text and is voiced when its audio is requested."""
+        conn = db.open_connection(self.db_path)
+        try:
+            for segment_id in segment_ids:
+                try:
+                    self._voiced(conn, segment_id)
+                except Exception:
+                    logger.exception("could not synthesise segment %s", segment_id)
+        finally:
+            conn.close()
 
     def _speak_reply(
         self, conn: sqlite3.Connection, session: Session, scenario: ScenarioSpec,
-        reply: GMReply, turns_used: int,
+        reply: GMReply, turns_used: int, watch: _Stopwatch,
     ) -> GameView:
         tts = self.get_tts()
         turn_id = db.create_gm_turn(
@@ -261,32 +313,41 @@ class GameService:
             db.set_game_status(conn, session.id, reply.scene_status)
         elif turns_used >= scenario.max_player_turns:
             db.set_game_status(conn, session.id, "turn_cap")
-        for segment in db.list_segments(conn, turn_id):
-            try:
-                self._synthesize(conn, session, scenario, segment.id, segment.speaker,
-                                 segment.text)
-            except Exception:
-                # The line is kept as text; its audio is synthesised when first requested.
-                logger.exception("could not synthesise segment %s", segment.id)
+        # Only the first line holds the reply up. The rest are voiced while it plays, so a
+        # three-line reply costs the turn one synthesis (about 1 s) instead of three.
+        first, *rest = [segment.id for segment in db.list_segments(conn, turn_id)]
+        try:
+            self._voiced(conn, first)
+        except Exception:
+            logger.exception("could not synthesise segment %s", first)
+        watch.lap("first_voice")
+        if rest:
+            self.speech_queue.submit(lambda: self._voice_later(rest))
         turn = db.get_turn(conn, turn_id)
         refreshed = db.get_session(conn, session.id)
         assert turn is not None and refreshed is not None
-        return self._view(conn, refreshed, scenario, turn, turns_used)
+        timings = {name: ms for name, ms in watch.laps.items() if not name.startswith("_")}
+        return replace(self._view(conn, refreshed, scenario, turn, turns_used), timings_ms=timings)
 
-    def _warm_up_asr(self) -> None:
-        """Load the ASR model while the opening is being written and spoken. A cold load takes
-        about ten seconds, and the first turn would otherwise pay it on top of everything else.
-        Transcribers without a warm_up are left alone."""
+    def _warm_up(self, language: Language) -> None:
+        """Load the voices, then the ASR model, while the opening is being written. Heavy
+        loads take turns (loquor.loading), so the order matters: the voices (about 2 s) are
+        needed the moment the opening text arrives, the ASR model (about 10 s) only when the
+        player first speaks. Engines without a warm_up are left alone."""
 
         def warm() -> None:
-            try:
-                warm_up = getattr(self.get_transcriber(), "warm_up", None)
-                if warm_up is not None:
-                    warm_up()
-            except Exception:
-                logger.exception("could not warm up the transcriber")
+            for label, get_engine, args in (
+                ("voices", self.get_tts, (language,)),
+                ("transcriber", self.get_transcriber, ()),
+            ):
+                try:
+                    warm_up = getattr(get_engine(), "warm_up", None)
+                    if warm_up is not None:
+                        warm_up(*args)
+                except Exception:
+                    logger.exception("could not warm up the %s", label)
 
-        threading.Thread(target=warm, name="loquor-asr-warmup", daemon=True).start()
+        threading.Thread(target=warm, name="loquor-warmup", daemon=True).start()
 
     # --- analysis --------------------------------------------------------------------------
 

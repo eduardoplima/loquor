@@ -160,3 +160,18 @@ Measured on this machine, per game turn:
 
 The fast path drops alignment, clause annotation and nuclei detection from the turn
 request, so its ASR share should be under the 4.7 s figure; G3 and G4 will measure it.
+
+## Addendum: loading Kokoro from local files (checked when the voices were built)
+
+Read from kokoro 0.9.4 with `inspect`:
+
+- `KModel(repo_id, config=<path>, model=<path>)` downloads nothing when both paths are given,
+  and loads the weights with `weights_only=True`.
+- A `voice` argument ending in `.pt` is read from disk; any other name is fetched from the hub.
+- `KPipeline` accepts a `KModel` instance, so all pipelines share one set of weights.
+- For espeak-based languages (French) `KPipeline` warns that chunking is not implemented and
+  long text may be truncated. `KokoroSynthesizer` therefore feeds French one sentence at a
+  time and joins the audio.
+
+So the game loads everything from `data/tts-models` and never touches the Hugging Face cache.
+The real-model test runs with `HF_HUB_OFFLINE=1` and passes.

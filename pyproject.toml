@@ -20,6 +20,7 @@ dependencies = [
     "pydantic>=2.13.4",
     "transformers>=5.15.0",
     "huggingface-hub>=1.28.0",
+    "kokoro>=0.9.4",
 ]
 
 [dependency-groups]
@@ -43,6 +44,10 @@ testpaths = ["tests"]
 filterwarnings = [
     # silero-vad loads its model via torch.jit; deprecation is theirs to fix
     "ignore:`torch.jit.load` is deprecated:DeprecationWarning",
+    # kokoro builds its model with these; deprecations and the LSTM dropout note are theirs
+    "ignore:`torch.jit.script` is deprecated:DeprecationWarning",
+    "ignore:`torch.nn.utils.weight_norm` is deprecated:FutureWarning",
+    "ignore:dropout option adds dropout after all but last recurrent layer:UserWarning",
 ]
 
 [tool.ruff]
@@ -65,6 +70,8 @@ module = [
     "crisperwhisper.*",
     "pronouncing.*",
     "syllables.*",
+    "kokoro.*",
+    "espeakng_loader.*",
 ]
 ignore_missing_imports = true
 

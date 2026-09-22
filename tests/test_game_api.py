@@ -48,7 +48,8 @@ class CountingTranscriber(FakeTranscriber):
 
 
 class Harness:
-    def __init__(self, tmp_path: Path, queue=None, replies=None, aligner=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, tmp_path: Path, queue=None, replies=None, aligner=None,  # type: ignore[no-untyped-def]
+                 speech_queue=None) -> None:
         self.gm = FakeGameMaster(replies)
         self.tts = FakeSynthesizer()
         self.transcriber = CountingTranscriber()
@@ -60,6 +61,7 @@ class Harness:
             aligner=aligner if aligner is not None else FakeAligner(),
             clause_annotator=FakeAnnotator(),
             analysis_queue=self.queue,
+            speech_queue=speech_queue if speech_queue is not None else InlineAnalysisQueue(),
             game_master=self.gm,
             synthesizer=self.tts,
         )
@@ -535,3 +537,114 @@ def test_a_failed_warm_up_does_not_stop_the_game(tmp_path: Path) -> None:
     with TestClient(harness.app) as client:
         sid = _start(client)["session_id"]
         assert _speak(client, sid).status_code == 200
+
+
+# --- voices do not hold the turn up ---------------------------------------------------------
+
+THREE_LINES = GMReply(
+    (Segment("narrator", "Rain hammers the roof."), Segment("clerk", "We close soon."),
+     Segment("dockhand", "Evening, stranger.")), "ongoing")
+
+
+def test_only_the_first_line_is_voiced_before_the_reply_returns(tmp_path: Path) -> None:
+    speech = ManualAnalysisQueue()
+    harness = Harness(tmp_path, replies=[THREE_LINES], speech_queue=speech)
+    with TestClient(harness.app) as client:
+        body = _start(client)
+        segments = body["turn"]["segments"]
+        assert [c[0] for c in harness.tts.calls] == ["Rain hammers the roof."]
+        stored = [db.get_segment(harness.conn, s["id"]) for s in segments]
+        assert stored[0] is not None and stored[0].audio_path is not None
+        assert all(s is not None and s.audio_path is None for s in stored[1:])
+
+        speech.drain()  # what the background worker does while the first line plays
+        assert [c[0] for c in harness.tts.calls] == [
+            "Rain hammers the roof.", "We close soon.", "Evening, stranger."]
+        for segment in segments:
+            assert client.get(segment["audio_url"]).status_code == 200
+        assert len(harness.tts.calls) == 3  # served from the cache
+
+
+def test_a_line_asked_for_early_is_voiced_once(tmp_path: Path) -> None:
+    speech = ManualAnalysisQueue()
+    harness = Harness(tmp_path, replies=[THREE_LINES], speech_queue=speech)
+    with TestClient(harness.app) as client:
+        segments = _start(client)["turn"]["segments"]
+        # the player's browser reaches line two before the background worker does
+        assert client.get(segments[1]["audio_url"]).status_code == 200
+        speech.drain()
+        voiced = [c[0] for c in harness.tts.calls]
+        assert voiced.count("We close soon.") == 1
+        assert sorted(voiced) == sorted(
+            ["Rain hammers the roof.", "We close soon.", "Evening, stranger."])
+
+
+def test_a_line_that_fails_in_the_background_is_retried_when_asked_for(tmp_path: Path) -> None:
+    speech = ManualAnalysisQueue()
+    harness = Harness(tmp_path, replies=[THREE_LINES], speech_queue=speech)
+    with TestClient(harness.app) as client:
+        segments = _start(client)["turn"]["segments"]
+        harness.tts.fail = True
+        speech.drain()  # must not raise: nobody is listening to a background worker
+        stored = db.get_segment(harness.conn, segments[2]["id"])
+        assert stored is not None and stored.audio_path is None
+        harness.tts.fail = False
+        assert client.get(segments[2]["audio_url"]).status_code == 200
+
+
+def test_starting_a_game_warms_the_voices_for_its_language(tmp_path: Path) -> None:
+    import threading
+
+    harness = Harness(tmp_path)
+    warmed: list[str] = []
+    done = threading.Event()
+
+    def warm_up(language: str) -> None:
+        warmed.append(language)
+        done.set()
+
+    harness.tts.warm_up = warm_up  # type: ignore[attr-defined]
+    with TestClient(harness.app) as client:
+        _start(client)
+        assert done.wait(timeout=5)
+    assert warmed == ["en"]
+
+
+# --- where the time goes -------------------------------------------------------------------
+
+
+def test_replies_say_how_long_each_stage_took_and_nothing_about_what_was_said(game) -> None:  # type: ignore[no-untyped-def]
+    started = _start(game.client)
+    assert set(started["timings_ms"]) == {"game_master", "first_voice"}
+    body = _speak(game.client, started["session_id"]).json()
+    timings = body["timings_ms"]
+    assert set(timings) == {"ingest", "asr", "game_master", "first_voice"}
+    assert all(isinstance(v, int) and v >= 0 for v in timings.values())
+    silent = _speak(game.client, started["session_id"], audio=_silence()).json()
+    assert set(silent["timings_ms"]) == {"ingest", "asr"}
+
+
+def test_the_voices_are_warmed_before_the_asr_model(tmp_path: Path) -> None:
+    # The voices are needed as soon as the opening is written; ASR only once the player
+    # speaks. Loads take turns (loquor.loading), so the order decides who waits.
+    import threading
+    import time
+
+    harness = Harness(tmp_path)
+    order: list[str] = []
+    done = threading.Event()
+
+    def warm_voices(language: str) -> None:
+        time.sleep(0.05)
+        order.append("voices")
+
+    def warm_asr() -> None:
+        order.append("asr")
+        done.set()
+
+    harness.tts.warm_up = warm_voices  # type: ignore[attr-defined]
+    harness.transcriber.warm_up = warm_asr  # type: ignore[attr-defined]
+    with TestClient(harness.app) as client:
+        _start(client)
+        assert done.wait(timeout=5)
+    assert order == ["voices", "asr"]

@@ -159,6 +159,7 @@ def create_app(
     pronunciation_assessor: PronunciationAssessor | None = None,
     french_pronunciation_assessor: PronunciationAssessor | None = None,
     analysis_queue: AnalysisQueue | None = None,
+    speech_queue: AnalysisQueue | None = None,
     game_master: GameMaster | None = None,
     synthesizer: SpeechSynthesizer | None = None,
 ) -> FastAPI:
@@ -170,10 +171,13 @@ def create_app(
     speech_dir.mkdir(exist_ok=True)
 
     queue = analysis_queue if analysis_queue is not None else ThreadAnalysisQueue()
+    # Its own worker: voicing the rest of a reply must not wait behind turn analysis.
+    speech = speech_queue if speech_queue is not None else ThreadAnalysisQueue("loquor-speech")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
+        speech.shutdown()
         queue.shutdown()  # let queued analysis finish before the database goes away
         app.state.db.close()
 
@@ -232,6 +236,7 @@ def create_app(
         recordings_dir=recordings_dir,
         speech_dir=speech_dir,
         queue=queue,
+        speech_queue=speech,
         get_gm=get_game_master,
         get_tts=get_synthesizer,
         get_transcriber=get_transcriber,

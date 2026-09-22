@@ -13,10 +13,11 @@ secondary view. Design: `docs/superpowers/specs/2026-09-21-speech-rpg-design.md`
 Backend: Python + FastAPI. Frontend: minimal TypeScript. Storage: SQLite. **Audio never
 leaves the machine**: ASR, alignment, scoring and TTS are local. The one hosted
 dependency is the game master, which receives transcript text and scenario text, in
-dialogue mode only. It runs through the owner's ChatGPT login via the Codex CLI
-(`LOQUOR_GM=codex`), so that text goes to OpenAI; there is no API key. Codex is a coding
-agent: it must only ever run in an empty directory with the read-only sandbox, never in
-this repo. Ask before adding any other hosted dependency.
+dialogue mode only. It runs through a CLI on one of the owner's subscription logins, never
+an API key: Claude Code print mode (`LOQUOR_GM=claude`, the default choice, text goes to
+Anthropic) or the Codex CLI (`LOQUOR_GM=codex`, text goes to OpenAI). Both are agent
+harnesses: they must only ever run in an empty directory, Claude with `--tools ""` and Codex
+with the read-only sandbox, never in this repo. Ask before adding any other hosted dependency.
 
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
 boring, readable, tested code over clever code.
@@ -113,8 +114,10 @@ These have bitten before. Check against them on every relevant change.
 
 ```
 uv sync && cd frontend && npm install        # install
+uv run python scripts/download_tts_models.py # game voices (Kokoro, ~315 MB, pinned); eSpeak until then
 uv run uvicorn loquor.main:app --reload      # backend dev server (port 8000)
 LOQUOR_GM=scripted uv run uvicorn loquor.main:app --reload   # same, with the canned game master
+LOQUOR_GM=claude uv run uvicorn loquor.main:app --reload     # same, narrated by Claude sonnet via `claude -p` (~4 s/reply)
 LOQUOR_GM=codex uv run uvicorn loquor.main:app --reload      # same, narrated via the Codex CLI (~7 s/reply)
 cd frontend && npm run dev                   # frontend dev server (proxies /api)
 uv run pytest                                # backend tests
@@ -140,7 +143,7 @@ milestones, detailed in the design doc:
 - **G3** — Pure refactor: shared ingest, `analyze_speaking` split, single-worker analysis
   queue.
 - **G4** — Game backend on fakes + eSpeak: scenarios, turn loop, deferred analysis, routes.
-- **G5** — Real game master (Codex CLI) and neural TTS behind their Protocols.
+- **G5** — Real game master (Claude Code or Codex CLI) and Kokoro voices behind their Protocols.
 - **G6** — Pooled dialogue metrics, response latency, report, dialogue trends.
 - **G7** — Frontend game view and phase machine. Audio only during play.
 - **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation.

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from loquor.game.codex_gm import CodexGameMaster, build_prompt
+from loquor.game.codex_gm import CodexGameMaster
 from loquor.game.gm import (
     GMFailed,
     GMReply,
@@ -17,6 +17,7 @@ from loquor.game.gm import (
     canonical_json,
     game_master_from_env,
 )
+from loquor.game.gm_prompt import build_prompt
 from loquor.models import Character, ScenarioSpec
 
 SPEC = ScenarioSpec(
@@ -211,3 +212,9 @@ def test_the_environment_selects_codex_and_its_model() -> None:
     assert isinstance(gm, CodexGameMaster) and gm.model == "some-model"
     assert gm.name == "codex-cli:some-model"
     assert game_master_from_env({"LOQUOR_GM": "codex"}).name == "codex-cli"
+
+
+def test_characters_only_say_what_they_say_aloud() -> None:
+    prompt = build_prompt(SPEC, [], 0, 14)
+    assert "only the words that character says aloud" in prompt
+    assert "narrator segment" in prompt

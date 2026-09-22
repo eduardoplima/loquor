@@ -165,8 +165,13 @@ def game_master_from_env(env: Mapping[str, str]) -> GameMaster:
         from loquor.game.codex_gm import CodexGameMaster  # imports this module
 
         return CodexGameMaster(model=env.get("LOQUOR_GM_MODEL") or None)
+    if choice == "claude":
+        from loquor.game.claude_gm import ClaudeGameMaster  # imports this module
+
+        return ClaudeGameMaster(model=env.get("LOQUOR_GM_MODEL") or None)
     raise ValueError(
-        f"LOQUOR_GM={choice!r} is not a known game master (known: 'scripted', 'codex')"
+        f"LOQUOR_GM={choice!r} is not a known game master "
+        "(known: 'scripted', 'claude', 'codex')"
     )
 
 

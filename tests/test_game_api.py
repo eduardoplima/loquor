@@ -10,6 +10,7 @@ from fakes import (
     FakeAligner,
     FakeAnnotator,
     FakeGameMaster,
+    FakePronunciationAssessor,
     FakeSynthesizer,
     FakeTranscriber,
     ManualAnalysisQueue,
@@ -64,6 +65,7 @@ class Harness:
             speech_queue=speech_queue if speech_queue is not None else InlineAnalysisQueue(),
             game_master=self.gm,
             synthesizer=self.tts,
+            pronunciation_assessor=FakePronunciationAssessor(),
         )
 
     @property
@@ -648,3 +650,143 @@ def test_the_voices_are_warmed_before_the_asr_model(tmp_path: Path) -> None:
         _start(client)
         assert done.wait(timeout=5)
     assert order == ["voices", "asr"]
+
+
+# --- metrics in the report, and dialogue trends -------------------------------------------
+
+
+def _played_game(harness: Harness, client: TestClient, turns: int = 2) -> int:
+    sid = _start(client)["session_id"]
+    for _ in range(turns):
+        assert _speak(client, sid, turn_meta={"pre_record_gap_ms": 600, "replay_count": 0}
+                      ).status_code == 200
+    client.post(f"/api/game/{sid}/end")
+    return int(sid)
+
+
+def test_the_report_carries_pooled_metrics_computed_from_the_raw_rows(game) -> None:  # type: ignore[no-untyped-def]
+    sid = _played_game(game, game.client)
+    report = game.client.get(f"/api/game/{sid}/report").json()
+    metrics = report["metrics"]
+    assert metrics["turn_count"] == 2
+    assert metrics["total_syllables"] == 2 * 5  # the fake transcript: 5 one-syllable words
+    assert metrics["speech_rate"] > 0 and metrics["mean_length_of_run"] is not None
+    assert set(metrics["latency"]) >= {"median_ms", "mean_ms", "measured", "flagged", "caveat"}
+    assert metrics["low_data"] is True
+    assert report["threshold_ms"] == 250
+    assert report["language_caveat"] is None
+    # per-turn detail for the timelines, from the same rows
+    spoken = [line for line in report["script"] if line["kind"] == "player"]
+    first = spoken[0]
+    assert first["intervals"] and "pause_locations" in first
+    onset = first["intervals"][0]
+    expected = 600 + (onset["end_ms"] if onset["kind"] == "silence" else onset["start_ms"])
+    assert first["latency"]["latency_ms"] == expected
+
+
+def test_the_threshold_can_be_recomputed_at_read_time(game) -> None:  # type: ignore[no-untyped-def]
+    sid = _played_game(game, game.client)
+    low = game.client.get(f"/api/game/{sid}/report?threshold_ms=100").json()["metrics"]
+    high = game.client.get(f"/api/game/{sid}/report?threshold_ms=5000").json()["metrics"]
+    assert high["pause_count"] == 0 and low["pause_count"] >= high["pause_count"]
+
+
+def test_pending_turns_are_left_out_of_the_metrics_and_the_report_says_so(tmp_path: Path) -> None:
+    queue = ManualAnalysisQueue()
+    harness = Harness(tmp_path, queue=queue)
+    with TestClient(harness.app) as client:
+        sid = _played_game(harness, client, turns=1)
+        report = client.get(f"/api/game/{sid}/report").json()
+        assert report["partial"] is True and report["metrics"]["turn_count"] == 0
+        queue.drain()
+        report = client.get(f"/api/game/{sid}/report").json()
+        assert report["partial"] is False and report["metrics"]["turn_count"] == 1
+
+
+def test_french_games_carry_a_language_caveat(game) -> None:  # type: ignore[no-untyped-def]
+    scenario = _scenario_id(game.client, "fr")
+    sid = game.client.post("/api/game", json={"scenario_id": scenario}).json()["session_id"]
+    _speak(game.client, sid)
+    report = game.client.get(f"/api/game/{sid}/report").json()
+    assert report["language_caveat"] and "English" in report["language_caveat"]
+
+
+def test_dialogue_trends_are_one_point_per_session_and_walled_off(game) -> None:  # type: ignore[no-untyped-def]
+    first = _played_game(game, game.client)
+    second = _played_game(game, game.client)
+    drill = game.client.post("/api/sessions", json={"mode": "spontaneous"}).json()["id"]
+    game.client.post(f"/api/sessions/{drill}/recordings",
+                     files={"audio": ("r.wav", FIXTURE_WAV.read_bytes(), "audio/wav")},
+                     data={"capture_meta": json.dumps(GOOD_CAPTURE)})
+
+    body = game.client.get("/api/game/trends").json()
+    assert body["mode"] == "dialogue"
+    series = body["series"]
+    assert "response_latency_ms" in series and "speech_rate" in series
+    for points in series.values():
+        assert {p["session_id"] for p in points} <= {first, second}
+        assert all("recording_id" not in p for p in points)
+    # low-data sessions are hollow points, still plotted
+    assert all(p["low_data"] is True for p in series["speech_rate"])
+
+    drills = game.client.get("/api/trends/spontaneous").json()["series"]
+    assert "response_latency_ms" not in drills
+    ids = {p["recording_id"] for points in drills.values() for p in points}
+    assert first not in ids and second not in ids  # game session ids never leak either
+
+
+def test_partial_and_french_sessions_are_left_out_of_dialogue_trends(tmp_path: Path) -> None:
+    queue = ManualAnalysisQueue()
+    harness = Harness(tmp_path, queue=queue)
+    with TestClient(harness.app) as client:
+        pending = _played_game(harness, client, turns=1)
+        assert client.get("/api/game/trends").json()["series"] == {}
+        queue.drain()
+        body = client.get("/api/game/trends").json()
+        plotted = {p["session_id"] for p in body["series"]["speech_rate"]}
+        assert plotted == {pending}
+
+        scenario = _scenario_id(client, "fr")
+        french = client.post("/api/game", json={"scenario_id": scenario}).json()["session_id"]
+        _speak(client, french, turn_meta={"pre_record_gap_ms": 400, "replay_count": 0})
+        client.post(f"/api/game/{french}/end")
+        queue.drain()
+        series = client.get("/api/game/trends").json()["series"]
+        assert french not in {p["session_id"] for p in series["speech_rate"]}
+        assert french in {p["session_id"] for p in series["response_latency_ms"]}
+
+
+# --- pronunciation per turn -----------------------------------------------------------------
+
+
+def test_an_analysed_turn_can_be_assessed_for_pronunciation(game) -> None:  # type: ignore[no-untyped-def]
+    sid = _played_game(game, game.client, turns=1)
+    recording_id = db.list_turns(game.conn, sid)[1].recording_id
+    resp = game.client.post(f"/api/recordings/{recording_id}/pronunciation", json={})
+    assert resp.status_code == 200, resp.text
+    assert [w["word"] for w in resp.json()["words"]] == ["i", "need", "a", "stamp", "please"]
+    assert game.client.get(f"/api/recordings/{recording_id}/pronunciation").status_code == 200
+
+
+def test_a_turn_still_being_analysed_cannot_be_assessed_yet(tmp_path: Path) -> None:
+    queue = ManualAnalysisQueue()
+    harness = Harness(tmp_path, queue=queue)
+    with TestClient(harness.app) as client:
+        sid = _played_game(harness, client, turns=1)
+        recording_id = db.list_turns(harness.conn, sid)[1].recording_id
+        resp = client.post(f"/api/recordings/{recording_id}/pronunciation", json={})
+        assert resp.status_code == 409 and "analys" in resp.json()["detail"]
+        queue.drain()
+        resp = client.post(f"/api/recordings/{recording_id}/pronunciation", json={})
+        assert resp.status_code == 200
+
+
+def test_read_aloud_recordings_are_still_refused(game) -> None:  # type: ignore[no-untyped-def]
+    text = {"title": "T", "body": "hello world"}
+    text_id = game.client.post("/api/texts", json=text).json()["id"]
+    session = {"mode": "read_aloud", "text_id": text_id}
+    sid = game.client.post("/api/sessions", json=session).json()["id"]
+    rec = game.client.post(f"/api/sessions/{sid}/recordings",
+                           files={"audio": ("r.wav", FIXTURE_WAV.read_bytes(), "audio/wav")},
+                           data={"capture_meta": json.dumps(GOOD_CAPTURE)}).json()["id"]
+    assert game.client.post(f"/api/recordings/{rec}/pronunciation", json={}).status_code == 409

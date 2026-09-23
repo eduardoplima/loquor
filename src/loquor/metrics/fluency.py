@@ -1,4 +1,4 @@
-"""Utterance-fluency speed metrics — Mode B ONLY (see the non-conflation rule).
+"""Utterance-fluency speed metrics — Mode B and dialogue ONLY (see the non-conflation rule).
 
 These proxy the cognitive cost of formulating language; computing them on read-aloud
 audio would produce numbers that look like progress and track nothing. Pure functions.
@@ -32,15 +32,15 @@ def text_articulation_rate(total_syllables: int, intervals: list[Interval]) -> f
     return total_syllables * 1000 / phonation_ms
 
 
-def mean_length_of_run(words: list[TimedWord], pauses: list[Interval]) -> float | None:
-    """Mean syllables per run, where runs are word sequences between pauses.
+def run_lengths(words: list[TimedWord], pauses: list[Interval]) -> list[int]:
+    """Syllables per run, where runs are word sequences between pauses.
 
     A pause splits two consecutive words when it lies between the end of one and the
     start of the next. Words without timings cannot be split from their neighbours and
     stay in the current run.
     """
     if not words:
-        return None
+        return []
     runs: list[int] = [0]
     prev_end: int | None = None
     for word in words:
@@ -54,4 +54,10 @@ def mean_length_of_run(words: list[TimedWord], pauses: list[Interval]) -> float 
         runs[-1] += word.syllables
         if word.end_ms is not None:
             prev_end = word.end_ms
-    return sum(runs) / len(runs)
+    return runs
+
+
+def mean_length_of_run(words: list[TimedWord], pauses: list[Interval]) -> float | None:
+    """Mean syllables per run. None when there are no words."""
+    runs = run_lengths(words, pauses)
+    return sum(runs) / len(runs) if runs else None

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from loquor import db
 from loquor.game.gm import GMFailed, GMUnavailable
-from loquor.game.report import build_report
+from loquor.game.report import build_report, dialogue_trends
 from loquor.game.scenarios import ScenarioCreate
 from loquor.game.service import (
     GameConflict,
@@ -175,10 +175,14 @@ def build_router(service: GameService) -> APIRouter:
         except _HANDLED as error:
             raise _translate(error) from error
 
+    @router.get("/game/trends")
+    def trends(conn: Conn, threshold_ms: int | None = None) -> dict[str, object]:
+        return dialogue_trends(conn, threshold_ms)
+
     @router.get("/game/{session_id}/report")
-    def report(session_id: int, conn: Conn) -> dict[str, object]:
+    def report(session_id: int, conn: Conn, threshold_ms: int | None = None) -> dict[str, object]:
         try:
-            return build_report(conn, service.game(conn, session_id))
+            return build_report(conn, service.game(conn, session_id), threshold_ms)
         except _HANDLED as error:
             raise _translate(error) from error
 

@@ -519,7 +519,7 @@ def create_app(
         conn: Conn,
         body: PronunciationRequest | None = None,
     ) -> dict[str, object]:
-        """Assess word/phoneme pronunciation for a spontaneous recording.
+        """Assess word/phoneme pronunciation for a spontaneous or game-turn recording.
 
         This is deliberately explicit and separate from fluency analysis: the local
         scorer is experimental and can take considerably longer on first use.
@@ -529,11 +529,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="recording not found")
         session = db.get_session(conn, recording.session_id)
         assert session is not None
-        if session.mode != "spontaneous":
+        if session.mode not in ("spontaneous", "dialogue"):
             raise HTTPException(
                 status_code=409,
-                detail="pronunciation assessment currently supports spontaneous sessions",
+                detail="pronunciation assessment supports spontaneous and dialogue sessions",
             )
+        if session.mode == "dialogue":
+            # Chunking uses the stored word timings, which the deferred analysis writes.
+            turn = db.get_turn_for_recording(conn, recording_id)
+            if turn is None or turn.analysis_status != "done":
+                raise HTTPException(
+                    status_code=409, detail="this turn is still being analysed; try again shortly"
+                )
         words = db.get_transcript_words(conn, recording_id)
         transcript = body.transcript.strip() if body and body.transcript else " ".join(
             w.text for w in words

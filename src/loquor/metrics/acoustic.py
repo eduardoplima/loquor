@@ -67,3 +67,23 @@ def pause_stats(
         per_minute=len(ps) * 60_000 / total_duration_ms,
         histogram=bins,
     )
+
+
+def trim_edge_silence(intervals: list[Interval]) -> list[Interval]:
+    """Drop a leading and a trailing silence. The silence before a game turn is response
+    latency and the silence after it is the player reaching for the button; neither is a
+    pause within speech. Timestamps are left as they are so word timings still line up."""
+    start, end = 0, len(intervals)
+    if intervals and intervals[0].kind == "silence":
+        start = 1
+    if end > start and intervals[-1].kind == "silence":
+        end -= 1
+    return intervals[start:end]
+
+
+def speaking_window_ms(intervals: list[Interval]) -> int:
+    """From the first speech to the last: the denominator for a turn's rates."""
+    speech = [i for i in intervals if i.kind == "speech"]
+    if not speech:
+        return 0
+    return speech[-1].end_ms - speech[0].start_ms

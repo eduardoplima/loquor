@@ -765,6 +765,13 @@ def get_turn(conn: sqlite3.Connection, turn_id: int) -> Turn | None:
     return Turn(*row) if row else None
 
 
+def get_turn_for_recording(conn: sqlite3.Connection, recording_id: int) -> Turn | None:
+    row = conn.execute(
+        f"SELECT {_TURN_COLS} FROM turns WHERE recording_id = ?", (recording_id,)
+    ).fetchone()
+    return Turn(*row) if row else None
+
+
 def list_turns(conn: sqlite3.Connection, session_id: int) -> list[Turn]:
     rows = conn.execute(
         f"SELECT {_TURN_COLS} FROM turns WHERE session_id = ? ORDER BY turn_index", (session_id,)

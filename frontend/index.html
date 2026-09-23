@@ -293,6 +293,42 @@
             <select id="scenario-select"></select>
             <div id="scenario-brief" class="scenario-brief"></div>
             <button id="game-start" type="button" class="primary">Start the scene</button>
+            <details class="scenario-editor">
+              <summary>Write your own scene</summary>
+              <form id="scenario-form">
+                <label for="scenario-title">Title</label
+                ><input id="scenario-title" name="title" required />
+                <label for="scenario-setting">Setting</label
+                ><textarea id="scenario-setting" name="setting" rows="2" required
+                  placeholder="Where and when. Two or three sentences."></textarea>
+                <label for="scenario-role">You are</label
+                ><textarea id="scenario-role" name="player_role" rows="2" required></textarea>
+                <label for="scenario-goal">Your goal</label
+                ><textarea id="scenario-goal" name="goal" rows="2" required></textarea>
+                <fieldset class="scenario-cast">
+                  <legend>Characters <span class="optional">(one to three)</span></legend>
+                  <div class="scenario-character">
+                    <input name="char_name" placeholder="Name" required />
+                    <select name="char_voice"><option value="female_1">Voice: woman 1</option><option value="male_1">Voice: man 1</option><option value="female_2">Voice: woman 2</option><option value="male_2">Voice: man 2</option></select>
+                    <input name="char_description" placeholder="Who they are, in a sentence" required />
+                  </div>
+                  <div class="scenario-character">
+                    <input name="char_name" placeholder="Name (optional)" />
+                    <select name="char_voice"><option value="male_1">Voice: man 1</option><option value="female_1">Voice: woman 1</option><option value="female_2">Voice: woman 2</option><option value="male_2">Voice: man 2</option></select>
+                    <input name="char_description" placeholder="Who they are" />
+                  </div>
+                  <div class="scenario-character">
+                    <input name="char_name" placeholder="Name (optional)" />
+                    <select name="char_voice"><option value="female_2">Voice: woman 2</option><option value="female_1">Voice: woman 1</option><option value="male_1">Voice: man 1</option><option value="male_2">Voice: man 2</option></select>
+                    <input name="char_description" placeholder="Who they are" />
+                  </div>
+                </fieldset>
+                <label for="scenario-turns">Turns <span class="optional">(6 to 20)</span></label
+                ><input id="scenario-turns" name="max_player_turns" type="number" min="6" max="20" value="12" />
+                <button type="submit">Save scene</button>
+                <p id="scenario-form-status" class="game-status" role="status"></p>
+              </form>
+            </details>
           </div>
           <div id="game-stage" hidden>
             <p id="game-turns" class="game-turns"></p>

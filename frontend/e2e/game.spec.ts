@@ -85,6 +85,7 @@ const dialogueTrends = {
 interface Mock {
   turnMetas: { pre_record_gap_ms: number | null; replay_count: number }[];
   calls: string[];
+  created?: Record<string, unknown>;
 }
 
 async function mock(page: Page, options: { gmDown?: boolean; turns?: unknown[] } = {}): Promise<Mock> {
@@ -111,7 +112,11 @@ async function mock(page: Page, options: { gmDown?: boolean; turns?: unknown[] }
           : { available: true, reason: null, name: "scripted" },
         tts: { available: true, reason: null, engine: "espeak-ng" },
       });
-    if (key === "GET /api/scenarios") return json([scenario]);
+    if (key === "GET /api/scenarios") return json(seen.created ? [scenario, seen.created] : [scenario]);
+    if (key === "POST /api/scenarios") {
+      seen.created = { ...JSON.parse(request.postData() ?? "{}"), id: 2, is_seed: false };
+      return json({ id: 2 }, 201);
+    }
     if (key === "POST /api/game") return json(reply(0, 0), 201);
     if (key === "POST /api/game/7/turns") {
       const body = request.postDataBuffer()?.toString("latin1") ?? "";
@@ -293,4 +298,46 @@ test("a past scene opens as a report from the session list", async ({ page }) =>
   await expect(page).toHaveURL(/#report=7$/);
   await expect(page.locator("#game-report")).toContainText("You reached your goal");
   await expect(page.locator("#game-stage")).toBeHidden();
+});
+
+test("a scene written in the browser is saved and selected", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#game");
+  await page.locator(".scenario-editor summary").click();
+  await page.fill("#scenario-title", "The lost dog");
+  await page.fill("#scenario-setting", "A rainy park at dusk.");
+  await page.fill("#scenario-role", "A dog walker.");
+  await page.fill("#scenario-goal", "Find Étienne's dog before dark.");
+  const rows = page.locator(".scenario-character");
+  await rows.nth(0).locator('[name="char_name"]').fill("Étienne");
+  await rows.nth(0).locator('[name="char_description"]').fill("Worried owner.");
+  await rows.nth(1).locator('[name="char_name"]').fill("Park keeper");
+  await page.locator("#scenario-form button[type=submit]").click();
+  await expect(page.locator("#scenario-form-status")).toHaveText("Scene saved.");
+  expect(seen.created).toMatchObject({
+    title: "The lost dog", language: "en", max_player_turns: 12,
+    characters: [
+      { id: "etienne", name: "Étienne", description: "Worried owner.", voice_slot: "female_1" },
+      { id: "park_keeper", name: "Park keeper", description: "Park keeper", voice_slot: "male_1" },
+    ],
+  });
+  await expect(page.locator("#scenario-select")).toHaveValue("2");
+  await expect(page.locator("#scenario-brief")).toContainText("A rainy park at dusk.");
+});
+
+test("two characters cannot share a voice", async ({ page }) => {
+  await mock(page);
+  await page.goto("/#game");
+  await page.locator(".scenario-editor summary").click();
+  await page.fill("#scenario-title", "T");
+  await page.fill("#scenario-setting", "S");
+  await page.fill("#scenario-role", "R");
+  await page.fill("#scenario-goal", "G");
+  const rows = page.locator(".scenario-character");
+  await rows.nth(0).locator('[name="char_name"]').fill("A");
+  await rows.nth(0).locator('[name="char_description"]').fill("a");
+  await rows.nth(1).locator('[name="char_name"]').fill("B");
+  await rows.nth(1).locator('[name="char_voice"]').selectOption("female_1");
+  await page.locator("#scenario-form button[type=submit]").click();
+  await expect(page.locator("#scenario-form-status")).toContainText("different voice");
 });

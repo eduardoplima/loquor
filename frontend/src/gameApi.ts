@@ -182,3 +182,30 @@ export async function getGameReport(sessionId: number, thresholdMs?: number): Pr
   const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
   return parse(await fetch(`/api/game/${sessionId}/report${q}`));
 }
+
+export interface ScenarioDraft {
+  title: string;
+  language: Language;
+  setting: string;
+  player_role: string;
+  goal: string;
+  characters: { id: string; name: string; description: string; voice_slot: string }[];
+  max_player_turns: number;
+}
+
+export async function createScenario(draft: ScenarioDraft): Promise<{ id: number }> {
+  return parse(await fetch("/api/scenarios", json(draft)));
+}
+
+/** A character id the game master can use as a speaker: a lowercase slug from the name. */
+export function characterId(name: string, index: number): string {
+  const slug = name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 24);
+  const safe = /^[a-z]/.test(slug) ? slug : `c${index + 1}_${slug}`;
+  return safe === "narrator" ? "narrator_character" : safe;
+}

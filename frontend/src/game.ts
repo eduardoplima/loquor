@@ -8,6 +8,8 @@ import { closeMic, openMic, type MicCapture } from "./capture";
 import {
   GameError,
   advanceGame,
+  characterId,
+  createScenario,
   endGame,
   getGameReport,
   getGameStatus,
@@ -23,6 +25,7 @@ import { initialGameState, transition, type GameEvent, type GameState } from "./
 import { renderGameReport } from "./gameReport";
 import { t } from "./i18n";
 import { PcmRecorder } from "./recorder";
+import { ThinkingSound } from "./thinkingSound";
 import { escapeHtml } from "./ui";
 import { playSequence, stopPlayback } from "./wordPlayback";
 
@@ -57,6 +60,7 @@ export function initGame(getLanguage: () => Language): GameViewHandle {
   const reportEl = el("game-report");
 
   const recorder = new PcmRecorder();
+  const thinking = new ThinkingSound();
   let state: GameState = initialGameState;
   let scenarios: Scenario[] = [];
   let enginesReady = false;
@@ -82,6 +86,10 @@ export function initGame(getLanguage: () => Language): GameViewHandle {
     const next = transition(state, event);
     const changed = next !== state;
     state = next;
+    // Audible waiting: the game master takes several seconds, and the screen is meant to
+    // stay quiet.
+    if (next.phase === "thinking" || next.phase === "starting") thinking.start();
+    else thinking.stop();
     render();
     return changed;
   }
@@ -319,6 +327,48 @@ export function initGame(getLanguage: () => Language): GameViewHandle {
     else if (state.phase === "thinking" && action) void attempt(action);
   });
   quitBtn.addEventListener("click", () => void quit());
+  const form = el<HTMLFormElement>("scenario-form");
+  const formStatus = el("scenario-form-status");
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const names = data.getAll("char_name").map(String);
+    const voices = data.getAll("char_voice").map(String);
+    const descriptions = data.getAll("char_description").map(String);
+    const characters = names
+      .map((name, i) => ({ name: name.trim(), voice_slot: voices[i], description: descriptions[i].trim() }))
+      .filter((c) => c.name)
+      .map((c, i) => ({ ...c, id: characterId(c.name, i), description: c.description || c.name }));
+    if (new Set(characters.map((c) => c.voice_slot)).size !== characters.length) {
+      formStatus.textContent = t("Give each character a different voice.");
+      formStatus.classList.add("error");
+      return;
+    }
+    formStatus.classList.remove("error");
+    formStatus.textContent = t("Saving…");
+    void createScenario({
+      title: String(data.get("title")).trim(),
+      language: getLanguage(),
+      setting: String(data.get("setting")).trim(),
+      player_role: String(data.get("player_role")).trim(),
+      goal: String(data.get("goal")).trim(),
+      characters,
+      max_player_turns: Number(data.get("max_player_turns")) || 12,
+    })
+      .then(async ({ id }) => {
+        form.reset();
+        formStatus.textContent = t("Scene saved.");
+        await refresh();
+        select.value = String(id);
+        showBrief();
+        render();
+      })
+      .catch((error: unknown) => {
+        formStatus.textContent =
+          error instanceof GameError && error.message ? error.message : t("The scene could not be saved.");
+        formStatus.classList.add("error");
+      });
+  });
   againBtn.addEventListener("click", reset);
   window.addEventListener("pagehide", releaseMic);
   render();

@@ -1437,3 +1437,41 @@ body[data-game-phase="narrating"] .game-speaker::before {
     grid-column: 1 / -1;
   }
 }
+
+.scenario-editor {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.scenario-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--green);
+}
+.scenario-editor form {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.scenario-editor input,
+.scenario-editor textarea,
+.scenario-editor select {
+  width: 100%;
+}
+.scenario-cast {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px 12px;
+  display: grid;
+  gap: 8px;
+}
+.scenario-character {
+  display: grid;
+  grid-template-columns: 1fr 1fr 2fr;
+  gap: 6px;
+}
+@media (max-width: 640px) {
+  .scenario-character {
+    grid-template-columns: 1fr;
+  }
+}

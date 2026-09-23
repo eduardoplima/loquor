@@ -175,3 +175,19 @@ Read from kokoro 0.9.4 with `inspect`:
 
 So the game loads everything from `data/tts-models` and never touches the Hugging Face cache.
 The real-model test runs with `HF_HUB_OFFLINE=1` and passes.
+
+## Addendum: where a turn's time goes (measured in the running game, 2026-09-22)
+
+With the Claude narrator and Kokoro voices, a warm turn is about 10-11 s: ingest 0.2 s,
+ASR 3.4-3.8 s, narrator 4-4.6 s, first voice line 1.7-2.9 s. Two things were checked:
+
+- ASR is slower inside the server (3.4 s) than in a fresh process (2.2-2.4 s). Runs in one
+  process with every model resident ranged 2.5-3.4 s for identical input, so this is machine
+  load with several models resident, not contention between requests. Torch thread counts
+  (4, 5, 6) gave no consistent change. CPU float32 was measured against MPS to be sure the
+  M2 device choice still holds: 15 s against 2.4 s. MPS stays.
+- The narrator is the largest and least compressible share. `claude -p` with `sonnet` spends
+  about 2.5 s in the API and the rest in the CLI's own start-up.
+
+The floor for a turn on this machine is therefore roughly 2.4 (ASR) + 3.5 (narrator) + 1
+(first line) = 7 s. Anything below that needs a different ASR model or a streaming narrator.

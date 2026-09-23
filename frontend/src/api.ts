@@ -1,4 +1,7 @@
-export type Mode = "read_aloud" | "spontaneous";
+/** The drills. Dialogue (the game) is a third mode whose metrics are pooled per scene and
+ * never share an axis with these; the drill endpoints refuse it. */
+export type DrillMode = "read_aloud" | "spontaneous";
+export type Mode = DrillMode | "dialogue";
 export type Language = "en" | "fr";
 
 export interface SessionInfo {
@@ -26,7 +29,7 @@ async function checkOk(resp: Response): Promise<Response> {
   return resp;
 }
 
-export async function createSession(mode: Mode, language: Language = "en"): Promise<{ id: number }> {
+export async function createSession(mode: DrillMode, language: Language = "en"): Promise<{ id: number }> {
   const resp = await fetch("/api/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -144,7 +147,7 @@ export async function createText(
 }
 
 export async function createSessionWithText(
-  mode: Mode,
+  mode: DrillMode,
   textId: number | null,
   language: Language = "en",
 ): Promise<{ id: number }> {

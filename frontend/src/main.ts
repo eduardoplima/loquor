@@ -18,6 +18,7 @@ import {
   listTexts,
   uploadRecording,
   type AnalysisResult,
+  type DrillMode,
   type Language,
   type Mode,
   type TextItem,
@@ -43,7 +44,7 @@ const analysisEl = el("analysis");
 const languageSelect = el<HTMLSelectElement>("language-select");
 const recorder = new PcmRecorder();
 const game = initGame(() => language);
-let mode: Mode = "read_aloud";
+let mode: DrillMode = "read_aloud";
 let language: Language = (localStorage.getItem("loquor-language") as Language) || "en";
 let phase: "idle" | "prep" | "access" | "recording" | "processing" = "idle";
 let texts: TextItem[] = [];
@@ -51,7 +52,7 @@ let prompts: TextItem[] = [];
 let mic: MicCapture | null = null;
 let timer: number | undefined;
 let attempt: {
-  mode: Mode;
+  mode: DrillMode;
   textId: number | null;
   promptId: number | null;
   seconds: number;
@@ -225,7 +226,7 @@ async function refreshSessions(): Promise<void> {
     row.tabIndex = 0;
     row.dataset.sessionId = String(s.id);
     const open = () => {
-      window.location.hash = `session=${s.id}`;
+      window.location.hash = s.mode === "dialogue" ? `report=${s.id}` : `session=${s.id}`;
     };
     row.addEventListener("click", open);
     row.addEventListener("keydown", (event) => {
@@ -237,7 +238,7 @@ async function refreshSessions(): Promise<void> {
     for (const value of [
       `#${s.id}`,
       t(s.language === "fr" ? "French" : "English"),
-      s.mode === "read_aloud" ? t("Read aloud") : t("Spontaneous"),
+      t(MODE_LABELS[s.mode]),
       `${s.pause_threshold_ms} ms`,
       new Date(s.created_at).toLocaleString(language === "fr" ? "fr-FR" : "en-US", {
         dateStyle: "medium",
@@ -252,6 +253,12 @@ async function refreshSessions(): Promise<void> {
     cell.textContent = t("Your completed practice sessions will appear here.");
   }
 }
+
+const MODE_LABELS: Record<Mode, string> = {
+  read_aloud: "Read aloud",
+  spontaneous: "Spontaneous",
+  dialogue: "Game",
+};
 
 function showDashboard(): void {
   game.hide();
@@ -301,9 +308,14 @@ async function openSession(sessionId: number): Promise<void> {
   const page = el("session-page");
   page.hidden = false;
   const detail = await getSession(sessionId);
+  if (detail.mode === "dialogue") {
+    // A game session has no drill view; its report lives in the game.
+    window.location.hash = `report=${detail.id}`;
+    return;
+  }
   el("session-page-title").textContent = `Session #${detail.id}`;
   el("session-page-meta").textContent =
-    `${t(detail.language === "fr" ? "French" : "English")} · ${detail.mode === "read_aloud" ? t("Read aloud") : t("Spontaneous")} · ${new Date(detail.created_at).toLocaleString(language === "fr" ? "fr-FR" : "en-US", { dateStyle: "medium", timeStyle: "short" })}${detail.duration_ms ? ` · ${(detail.duration_ms / 1000).toFixed(1)} s` : ""}`;
+    `${t(detail.language === "fr" ? "French" : "English")} · ${t(MODE_LABELS[detail.mode])} · ${new Date(detail.created_at).toLocaleString(language === "fr" ? "fr-FR" : "en-US", { dateStyle: "medium", timeStyle: "short" })}${detail.duration_ms ? ` · ${(detail.duration_ms / 1000).toFixed(1)} s` : ""}`;
   el("session-page-status").textContent = detail.recording_id
     ? t("Analysed")
     : t("No recording");
@@ -332,13 +344,17 @@ async function openSession(sessionId: number): Promise<void> {
 }
 
 function handleLocation(): void {
-  if (window.location.hash === "#game") {
+  const hash = window.location.hash;
+  // The game is the landing view; the drills live behind #drills (and #practice, #library
+  // for existing links and tests).
+  const report = hash.match(/^#report=(\d+)$/);
+  if (hash === "" || hash === "#" || hash === "#game" || report) {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
-    game.show();
+    game.show(report ? Number(report[1]) : undefined);
     return;
   }
   game.hide();
-  const match = window.location.hash.match(/^#session=(\d+)$/);
+  const match = hash.match(/^#session=(\d+)$/);
   if (match)
     void openSession(Number(match[1])).catch(() => {
       showDashboard();
@@ -351,7 +367,7 @@ async function loadTrends(): Promise<void> {
   const input = el<HTMLInputElement>("trend-threshold");
   if (!input.reportValidity()) return;
   for (const btn of document.querySelectorAll<HTMLButtonElement>(
-    "#trend-a, #trend-b",
+    "#trend-a, #trend-b, #trend-c",
   ))
     btn.setAttribute("aria-pressed", String(btn.dataset.mode === trendMode));
   try {
@@ -494,7 +510,7 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>(
 ))
   btn.addEventListener("click", () => {
     if (phase !== "idle") return;
-    mode = btn.dataset.mode as Mode;
+    mode = btn.dataset.mode as DrillMode;
     clock(0);
     updateModeUi();
     lastPractice = null;
@@ -551,7 +567,7 @@ for (const kind of ["text", "prompt"] as const) {
   });
 }
 for (const btn of document.querySelectorAll<HTMLButtonElement>(
-  "#trend-a, #trend-b",
+  "#trend-a, #trend-b, #trend-c",
 ))
   btn.addEventListener("click", () => {
     trendMode = btn.dataset.mode as Mode;
@@ -575,7 +591,7 @@ languageSelect.addEventListener("change", () => {
   status(language === "fr" ? "Prêt à pratiquer en français." : "Ready to practise in English.");
 });
 el("back-to-dashboard").addEventListener("click", () => {
-  window.location.hash = "";
+  window.location.hash = "#drills";
 });
 window.addEventListener("hashchange", handleLocation);
 applyLanguage();

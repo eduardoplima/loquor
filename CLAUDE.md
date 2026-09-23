@@ -136,17 +136,17 @@ M0–M8 (drills, trends, pronunciation, en/fr, restyle) are done; see `git log`.
 milestones, detailed in the design doc:
 
 - **G0** — Clean base: pre-pivot work committed, tagged `pre-game-pivot`. *Done.*
-- **G1** — Schema: `dialogue` mode, sessions rebuild with backup, scenarios/turns tables,
+- **G1** — Schema: `dialogue` mode, sessions rebuild with backup, scenarios/turns tables, *Done.*
   drill endpoints walled off from dialogue.
-- **G2** — Spikes: local TTS engine and Anthropic SDK verified against installed packages,
+- **G2** — Spikes: local TTS engine and Anthropic SDK verified against installed packages, *Done.*
   latency measured. No production code depends on a spike.
-- **G3** — Pure refactor: shared ingest, `analyze_speaking` split, single-worker analysis
+- **G3** — Pure refactor: shared ingest, `analyze_speaking` split, single-worker analysis *Done.*
   queue.
-- **G4** — Game backend on fakes + eSpeak: scenarios, turn loop, deferred analysis, routes.
-- **G5** — Real game master (Claude Code or Codex CLI) and Kokoro voices behind their Protocols.
-- **G6** — Pooled dialogue metrics, response latency, report, dialogue trends.
-- **G7** — Frontend game view and phase machine. Audio only during play.
-- **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation.
+- **G4** — Game backend on fakes + eSpeak: scenarios, turn loop, deferred analysis, routes. *Done.*
+- **G5** — Real game master (Claude Code or Codex CLI) and Kokoro voices behind their Protocols. *Done.*
+- **G6** — Pooled dialogue metrics, response latency, report, dialogue trends. *Done.*
+- **G7** — Frontend game view and phase machine. Audio only during play. *Done.*
+- **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation. *Done.*
 
 ## Maintaining this file
 

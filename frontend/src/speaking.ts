@@ -15,8 +15,15 @@ function repairRow(name: string, m: RepairMetric): string {
     <td>${badge}</td></tr>`;
 }
 
+export interface TimelineData {
+  duration_ms: number;
+  threshold_ms: number;
+  intervals: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
+  pause_locations: { start_ms: number; end_ms: number; location: string }[];
+}
+
 /** Pause timeline: full-width track; pauses >= threshold coloured by clause location. */
-function timelineHtml(r: SpeakingResult): string {
+export function timelineHtml(r: TimelineData): string {
   const total = r.duration_ms;
   const locationOf = (iv: {
     start_ms: number;

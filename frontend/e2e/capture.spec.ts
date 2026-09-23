@@ -6,7 +6,7 @@ test("record → upload → normalized recording stored with capture verificatio
   page,
 }) => {
   test.setTimeout(240000); // first spontaneous upload pays the cold ASR load (~21 s measured)
-  await page.goto("/");
+  await page.goto("/#drills");
 
   await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0"); // skip the prep countdown in this smoke test
@@ -31,7 +31,7 @@ test("record → upload → normalized recording stored with capture verificatio
 });
 
 test("acoustic analysis panel renders after upload", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0");
   await page.click("#record");
@@ -54,7 +54,7 @@ test("mode A reading flow renders marked-up passage", async ({
   await request.post("/api/texts", {
     data: { title: "E2E Fox", body: "the quick brown fox" },
   });
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.click("#mode-reading");
   await page.selectOption("#text-select", { label: "E2E Fox" });
   await expect(page.locator("#reference")).toContainText("the quick brown fox");
@@ -84,7 +84,7 @@ test("mode B spontaneous flow: prep, timed recording, metrics and timeline", asy
   await request.post("/api/prompts", {
     data: { title: "E2E Prompt", body: "Describe your favourite meal." },
   });
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "1");
   await page.fill("#record-seconds", "5");
@@ -106,7 +106,7 @@ test("mode B spontaneous flow: prep, timed recording, metrics and timeline", asy
 
 test("repair metrics panel shows confidence badges", async ({ page }) => {
   test.setTimeout(240000);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.click("#mode-speaking");
   await page.fill("#prep-seconds", "0");
   await page.fill("#record-seconds", "5"); // the input's min; begin() rejects anything lower
@@ -145,7 +145,7 @@ test("trends views are strictly segregated by mode", async ({
   });
   expect(upload.status()).toBe(201);
 
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.click("#trend-b");
   await expect(page.locator("#trends")).toContainText("Mode B — spontaneous");
   await expect(page.locator("#trends")).toContainText("Speech rate");

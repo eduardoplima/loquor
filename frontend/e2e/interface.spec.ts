@@ -177,7 +177,7 @@ test("reading default, empty library, safe new text and reload default", async (
   page,
 }) => {
   await mock(page, true);
-  await page.goto("/");
+  await page.goto("/#drills");
   await expect(page.locator("#mode-reading")).toHaveAttribute(
     "aria-pressed",
     "true",
@@ -204,7 +204,7 @@ test("reading capture locks controls, renders safe results and refreshes trends"
   page,
 }) => {
   const payload = await mock(page);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.locator("#record").click();
   await expect(page.locator("#status")).toContainText("Recording…");
   await expect(page.locator("#mode-speaking")).toBeDisabled();
@@ -243,7 +243,7 @@ test("spontaneous preparation cancellation and timed recording", async ({
   page,
 }) => {
   await mock(page);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.locator("#mode-speaking").click();
   await page.locator("#record").click();
   await expect(page.locator("#status")).toContainText("Preparation");
@@ -267,7 +267,7 @@ test("microphone denial releases controls", async ({ page }) => {
       throw new DOMException("Denied", "NotAllowedError");
     };
   });
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.locator("#record").click();
   await expect(page.locator("#status")).toContainText(
     "Microphone access was denied",
@@ -278,7 +278,7 @@ test("microphone denial releases controls", async ({ page }) => {
 
 test("processing failure releases controls", async ({ page }) => {
   await mock(page, false, true);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.locator("#record").click();
   await expect(page.locator("#status")).toContainText("Recording…");
   await page.waitForTimeout(500);
@@ -290,7 +290,7 @@ test("processing failure releases controls", async ({ page }) => {
 test("desktop and mobile layout", async ({ page }, testInfo) => {
   await mock(page);
   await page.setViewportSize({ width: 1440, height: 1100 });
-  await page.goto("/");
+  await page.goto("/#drills");
   await expect(page.locator("#reference")).toContainText(
     "There is a certain pleasure",
   );
@@ -312,7 +312,7 @@ test("desktop and mobile layout", async ({ page }, testInfo) => {
 
 test("session rows open a dedicated session page", async ({ page }) => {
   await mock(page);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.evaluate(() =>
     fetch("/api/sessions", {
       method: "POST",
@@ -372,7 +372,7 @@ test("saved French session follows the selected interface language", async ({ pa
 
 test("the full dashboard and library translate in both directions", async ({ page }) => {
   await mock(page, true);
-  await page.goto("/");
+  await page.goto("/#drills");
   await page.locator("#language-select").selectOption("fr");
   await expect(page.locator("html")).toHaveAttribute("lang", "fr");
   await expect(page.locator("#library-title")).toHaveText("Bibliothèque");

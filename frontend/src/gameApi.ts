@@ -61,6 +61,43 @@ export interface ReportPlayerLine {
   analysis_error: string | null;
   pre_record_gap_ms: number | null;
   replay_count: number;
+  /** Present once the turn's analysis is done. */
+  duration_ms?: number;
+  intervals?: { kind: "speech" | "silence"; start_ms: number; end_ms: number }[];
+  pause_locations?: { start_ms: number; end_ms: number; location: string }[];
+  latency?: { latency_ms: number | null; flags: string[] };
+}
+
+export interface DialogueMetrics {
+  turn_count: number;
+  total_window_ms: number;
+  total_phonation_ms: number;
+  total_syllables: number;
+  speech_rate: number | null;
+  articulation_rate_text: number | null;
+  articulation_rate_acoustic: number | null;
+  phonation_time_ratio: number | null;
+  mean_length_of_run: number | null;
+  short_turn_count: number;
+  pause_count: number;
+  mean_pause_ms: number | null;
+  pauses_per_minute: number | null;
+  mid_clause_pauses: number;
+  end_clause_pauses: number;
+  mid_clause_pauses_per_minute: number | null;
+  end_clause_pauses_per_minute: number | null;
+  filled_pauses: number;
+  repetitions: number;
+  false_starts: number;
+  syllable_fallback_rate: number | null;
+  latency: {
+    median_ms: number | null;
+    mean_ms: number | null;
+    measured: number;
+    flagged: number;
+    caveat: string;
+  };
+  low_data: boolean;
 }
 
 export interface GameReport {
@@ -73,6 +110,10 @@ export interface GameReport {
   max_player_turns: number;
   analysis: { done: number; pending: number; failed: number; skipped: number };
   partial: boolean;
+  threshold_ms: number;
+  language: Language;
+  language_caveat: string | null;
+  metrics: DialogueMetrics;
   script: (ReportGmLine | ReportPlayerLine)[];
 }
 
@@ -137,6 +178,7 @@ export async function endGame(sessionId: number): Promise<void> {
   await parse(await fetch(`/api/game/${sessionId}/end`, { method: "POST" }));
 }
 
-export async function getGameReport(sessionId: number): Promise<GameReport> {
-  return parse(await fetch(`/api/game/${sessionId}/report`));
+export async function getGameReport(sessionId: number, thresholdMs?: number): Promise<GameReport> {
+  const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
+  return parse(await fetch(`/api/game/${sessionId}/report${q}`));
 }

@@ -3,9 +3,13 @@ import { escapeHtml } from "./ui";
 import type { Mode } from "./api";
 
 export interface TrendPoint {
-  recording_id: number;
+  /** Drills plot one point per recording; the game one per session. Never both. */
+  recording_id?: number;
+  session_id?: number;
   created_at: string;
   value: number;
+  /** Game only: a session with too little speech, plotted hollow. */
+  low_data?: boolean;
 }
 
 export interface TrendsResult {
@@ -19,7 +23,10 @@ export async function getTrends(
   thresholdMs?: number,
 ): Promise<TrendsResult> {
   const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
-  const resp = await fetch(`/api/trends/${mode}${q}`);
+  // Dialogue has its own endpoint: its points are per session, and the drill endpoint
+  // refuses it by design.
+  const url = mode === "dialogue" ? `/api/game/trends${q}` : `/api/trends/${mode}${q}`;
+  const resp = await fetch(url);
   if (!resp.ok) throw new Error(`${resp.status} ${await resp.text()}`);
   return resp.json();
 }
@@ -48,6 +55,27 @@ const LABELS: Record<Mode, [string, string][]> = {
     ["pause_count", "Pause count"],
     ["mean_pause_ms", "Mean pause (ms)"],
   ],
+  dialogue: [
+    ["response_latency_ms", "Response latency (ms, median)"],
+    ["speech_rate", "Speech rate (syll/s)"],
+    ["articulation_rate_text", "Articulation rate (text, syll/s)"],
+    ["articulation_rate_acoustic", "Articulation rate (acoustic, syll/s)"],
+    ["phonation_time_ratio", "Phonation time ratio"],
+    ["mean_length_of_run", "Mean length of run (syll)"],
+    ["mid_clause_pauses_per_minute", "Mid-clause pauses /min"],
+    ["end_clause_pauses_per_minute", "Clause-boundary pauses /min"],
+    ["filled_pauses_per_minute", "Filled pauses /min"],
+    ["repetitions_per_minute", "Repetitions /min"],
+    ["false_starts_per_minute", "False starts /min"],
+    ["pause_count", "Pause count"],
+    ["mean_pause_ms", "Mean pause (ms)"],
+  ],
+};
+
+const TITLES: Record<Mode, string> = {
+  read_aloud: "Mode A — read-aloud",
+  spontaneous: "Mode B — spontaneous",
+  dialogue: "Game — dialogue (per scene)",
 };
 
 const W = 220;
@@ -74,8 +102,8 @@ function sparkline(points: TrendPoint[]): string {
     .map(
       (p, i) =>
         `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="4"
-           fill="var(--trend-line)"><title>${escapeHtml(p.created_at.slice(0, 16))}
-${p.value.toFixed(3)}</title></circle>`,
+           fill="${p.low_data ? "var(--paper)" : "var(--trend-line)"}" stroke="var(--trend-line)" stroke-width="2"><title>${escapeHtml(p.created_at.slice(0, 16))}
+${p.value.toFixed(3)}${p.low_data ? ` (${t("little speech")})` : ""}</title></circle>`,
     )
     .join("");
   return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${t("Metric values over successive practice sessions")}">
@@ -103,10 +131,7 @@ export function renderTrends(
       </div>`;
     })
     .join("");
-  const title =
-    result.mode === "read_aloud"
-      ? "Mode A — read-aloud"
-      : "Mode B — spontaneous";
+  const title = TITLES[result.mode];
   container.innerHTML = cards
     ? `<h3>${t(title)}</h3><div class="trend-grid">${cards}</div>`
     : `<h3>${t(title)}</h3><p class="empty-progress">${t("Your progress starts with one recording.")}<br />${t("No recordings yet in this mode. Practise a little, then come back to see your rhythm take shape.")}</p>`;

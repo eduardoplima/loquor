@@ -44,6 +44,20 @@ const report = {
   max_player_turns: 14,
   analysis: { done: 2, pending: 0, failed: 0, skipped: 1 },
   partial: false,
+  threshold_ms: 250,
+  language: "en",
+  language_caveat: null,
+  metrics: {
+    turn_count: 2, total_window_ms: 9000, total_phonation_ms: 7000, total_syllables: 30,
+    speech_rate: 3.33, articulation_rate_text: 4.29, articulation_rate_acoustic: 4.1,
+    phonation_time_ratio: 0.78, mean_length_of_run: 5.5, short_turn_count: 0,
+    pause_count: 3, mean_pause_ms: 410, pauses_per_minute: 20,
+    mid_clause_pauses: 2, end_clause_pauses: 1, mid_clause_pauses_per_minute: 13.3,
+    end_clause_pauses_per_minute: 6.7, filled_pauses: 1, repetitions: 0, false_starts: 0,
+    syllable_fallback_rate: 0,
+    latency: { median_ms: 1250, mean_ms: 1300, measured: 2, flagged: 0, caveat: "Includes the tap." },
+    low_data: true,
+  },
   script: [
     { kind: "gm", turn_index: 0, scene_status: "ongoing", segments: [
       { id: 0, speaker: "narrator", name: null, text: "Rain hammers the tin roof.", audio_url: "/api/game/segments/0/audio" },
@@ -51,8 +65,21 @@ const report = {
     ] },
     { kind: "player", turn_index: 1, outcome: "spoken", text: "I need a <b>stamp</b> please",
       recording_id: 3, audio_url: "/api/recordings/3/audio", analysis_status: "done",
-      analysis_error: null, pre_record_gap_ms: 800, replay_count: 0 },
+      analysis_error: null, pre_record_gap_ms: 800, replay_count: 0, duration_ms: 3000,
+      intervals: [{ kind: "silence", start_ms: 0, end_ms: 450 }, { kind: "speech", start_ms: 450, end_ms: 1400 },
+                  { kind: "silence", start_ms: 1400, end_ms: 1800 }, { kind: "speech", start_ms: 1800, end_ms: 3000 }],
+      pause_locations: [{ start_ms: 1400, end_ms: 1800, location: "mid_clause" }],
+      latency: { latency_ms: 1250, flags: [] } },
   ],
+};
+
+const dialogueTrends = {
+  mode: "dialogue",
+  threshold_ms: null,
+  series: {
+    response_latency_ms: [{ session_id: 7, created_at: "2026-09-21T10:00:00", value: 1250, low_data: true }],
+    speech_rate: [{ session_id: 7, created_at: "2026-09-21T10:00:00", value: 3.33, low_data: true }],
+  },
 };
 
 interface Mock {
@@ -96,6 +123,9 @@ async function mock(page: Page, options: { gmDown?: boolean; turns?: unknown[] }
     if (key === "POST /api/game/7/advance") return json(reply(4, 2, "resolved"));
     if (key === "POST /api/game/7/end") return json({ session_id: 7, game_status: "abandoned" });
     if (key === "GET /api/game/7/report") return json(report);
+    if (key === "GET /api/game/trends") return json(dialogueTrends);
+    if (key === "GET /api/sessions") return json([{ id: 7, mode: "dialogue", language: "en",
+      pause_threshold_ms: 250, created_at: "2026-09-21T10:00:00", recording_id: 3 }]);
     if (path.startsWith("/api/trends/")) return json({ mode: "read_aloud", threshold_ms: null, series: {} });
     return json([]); // the drill dashboard's own boot requests
   });
@@ -128,7 +158,7 @@ test("the game has its own view, with a briefing before play", async ({ page }) 
   await expect(page.locator("#game-engines")).toContainText("scripted");
   await expect(page.locator("#game-start")).toBeEnabled();
 
-  await page.locator('nav a[href="#practice"]').click();
+  await page.locator('nav a[href="#drills"]').click();
   await expect(page.locator("#game")).toBeHidden();
   await expect(page.locator("#practice")).toBeVisible();
 });
@@ -201,6 +231,15 @@ test("a whole scene: silence, replay, an outage and the script at the end", asyn
   await expect(page.locator("#game-report .analysis-done")).toHaveText("analysis done");
   await expect(page.locator("#game-stage")).toBeHidden();
 
+  // the pooled metrics, the latency card and a per-turn timeline coloured by pause location
+  const metrics = page.locator("#game-report .game-metrics");
+  await expect(metrics).toContainText("pooled over 2 turns");
+  await expect(metrics.locator(".summary-strip")).toContainText("Response latency");
+  await expect(metrics).toContainText("Median / mean");
+  await expect(metrics).toContainText("Little speech in this scene");
+  await expect(page.locator("#game-report .line-player .timeline .tl-mid")).toHaveCount(1);
+  await expect(page.locator("#game-report .line-player .latency")).toContainText("1.3 s");
+
   await page.locator("#game-again").click();
   await expect(page.locator("#game-setup")).toBeVisible();
   await expect(page.locator("#game-start")).toBeEnabled();
@@ -224,4 +263,34 @@ test("the game view follows the interface language", async ({ page }) => {
   await page.locator("#language-select").selectOption("fr");
   await expect(page.locator("#game-title")).toHaveText("Jouer une scène");
   await expect(page.locator("#game-start")).toHaveText("Commencer la scène");
+});
+
+test("the game is the landing view, and the drills live behind #drills", async ({ page }) => {
+  await mock(page);
+  await page.goto("/");
+  await expect(page.locator("#game")).toBeVisible();
+  await expect(page.locator("#practice")).toBeHidden();
+  await page.locator('nav a[href="#drills"]').click();
+  await expect(page.locator("#practice")).toBeVisible();
+  await expect(page.locator("#game")).toBeHidden();
+});
+
+test("the drills' trends have a third tab for the game, on its own axis", async ({ page }) => {
+  await mock(page);
+  await page.goto("/#drills");
+  await page.locator("#trend-c").click();
+  await expect(page.locator("#trends")).toContainText("Game — dialogue (per scene)");
+  await expect(page.locator("#trends")).toContainText("Response latency");
+  await expect(page.locator("#trends .trend-card")).toHaveCount(2);
+  await page.locator("#trend-a").click();
+  await expect(page.locator("#trends")).not.toContainText("Response latency");
+});
+
+test("a past scene opens as a report from the session list", async ({ page }) => {
+  await mock(page);
+  await page.goto("/#drills");
+  await page.locator("#sessions tbody tr").first().click();
+  await expect(page).toHaveURL(/#report=7$/);
+  await expect(page.locator("#game-report")).toContainText("You reached your goal");
+  await expect(page.locator("#game-stage")).toBeHidden();
 });

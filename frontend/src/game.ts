@@ -20,17 +20,19 @@ import {
   type Scenario,
 } from "./gameApi";
 import { initialGameState, transition, type GameEvent, type GameState } from "./gamePhase";
+import { renderGameReport } from "./gameReport";
 import { t } from "./i18n";
 import { PcmRecorder } from "./recorder";
 import { escapeHtml } from "./ui";
-import { playAudio, playSequence, stopPlayback } from "./wordPlayback";
+import { playSequence, stopPlayback } from "./wordPlayback";
 
 const MAX_TURN_SECONDS = 90; // a length cap, not end-of-speech detection
 const REPORT_POLL_MS = 2000;
 const REPORT_POLL_LIMIT = 60;
 
 export interface GameViewHandle {
-  show(): void;
+  /** Show the game; with a session id, show that finished scene's report instead. */
+  show(reportSessionId?: number): void;
   hide(): void;
   languageChanged(): void;
   isBusy(): boolean;
@@ -278,55 +280,10 @@ export function initGame(getLanguage: () => Language): GameViewHandle {
         return;
       }
       if (run !== reportRun) return;
-      renderReport(report);
+      renderGameReport(reportEl, report);
       if (!report.partial) return;
       await new Promise((resolve) => window.setTimeout(resolve, REPORT_POLL_MS));
     }
-  }
-
-  const OUTCOMES: Record<GameView["game_status"], string> = {
-    ongoing: "In progress",
-    resolved: "You reached your goal",
-    failed: "The goal slipped away",
-    turn_cap: "Out of turns",
-    abandoned: "Scene ended early",
-  };
-
-  function renderReport(report: GameReport): void {
-    const play = (url: string) =>
-      `<button type="button" class="line-play" data-audio="${escapeHtml(url)}" aria-label="${t("Play")}">▶</button>`;
-    const lines = report.script
-      .map((line) => {
-        if (line.kind === "gm")
-          return line.segments
-            .map(
-              (s) =>
-                `<li class="line line-gm"><span class="who">${escapeHtml(s.name ?? t("Narrator"))}</span>` +
-                `<span class="said">${escapeHtml(s.text)}</span>${play(s.audio_url)}</li>`,
-            )
-            .join("");
-        const heard =
-          line.outcome === "no_speech"
-            ? `<em>${t("(nothing heard)")}</em>`
-            : escapeHtml(line.text ?? "");
-        return (
-          `<li class="line line-player"><span class="who">${t("You")}</span>` +
-          `<span class="said">${heard} <span class="analysis analysis-${line.analysis_status}" ` +
-          `title="${escapeHtml(line.analysis_error ?? "")}">${t(`analysis ${line.analysis_status}`)}</span></span>` +
-          `${play(line.audio_url)}</li>`
-        );
-      })
-      .join("");
-    const a = report.analysis;
-    reportEl.innerHTML = `
-      <h2>${escapeHtml(report.scenario.title)} <small>${t(OUTCOMES[report.game_status])}</small></h2>
-      <p class="game-note">${t("Your goal")}: ${escapeHtml(report.scenario.goal)}</p>
-      <p class="game-note" id="game-analysis-summary">${t("Turns analysed")}: ${a.done} ·
-        ${t("pending")}: ${a.pending} · ${t("failed")}: ${a.failed}
-        ${report.partial ? `— ${t("still working, this updates by itself.")}` : ""}</p>
-      <ol class="script">${lines}</ol>`;
-    for (const button of reportEl.querySelectorAll<HTMLButtonElement>("[data-audio]"))
-      button.addEventListener("click", () => playAudio(new Audio(button.dataset.audio)));
   }
 
   function reset(): void {
@@ -366,10 +323,21 @@ export function initGame(getLanguage: () => Language): GameViewHandle {
   window.addEventListener("pagehide", releaseMic);
   render();
 
+  async function showReport(id: number): Promise<void> {
+    if (state.phase !== "idle" && state.phase !== "ended") return; // never interrupt a scene
+    if (state.phase === "ended") dispatch({ type: "RESET" });
+    sessionId = id;
+    dispatch({ type: "START" });
+    dispatch({ type: "REPLY_READY", ended: true });
+    dispatch({ type: "PLAYBACK_DONE" }); // straight to "ended": nothing plays
+    await finish();
+  }
+
   return {
-    show() {
+    show(reportSessionId?: number) {
       section.hidden = false;
-      if (state.phase === "idle") void refresh();
+      if (reportSessionId !== undefined) void showReport(reportSessionId);
+      else if (state.phase === "idle") void refresh();
     },
     hide() {
       section.hidden = true;

@@ -1,14 +1,11 @@
 """API surface for M0: sessions and recording upload."""
 
-import io
 import json
-import math
-import struct
 import wave
 from pathlib import Path
 
 import pytest
-from fakes import FakeAligner, FakeTranscriber
+from fakes import FakeAligner, FakeTranscriber, wav_bytes
 from fastapi.testclient import TestClient
 
 from loquor.app import create_app
@@ -28,20 +25,7 @@ def client(tmp_path: Path):  # type: ignore[no-untyped-def]
         yield c
 
 
-def _wav_bytes(seconds: float = 0.5, sample_rate: int = 48000) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(sample_rate)
-        n = int(sample_rate * seconds)
-        w.writeframes(
-            b"".join(
-                struct.pack("<h", int(15000 * math.sin(2 * math.pi * 220 * i / sample_rate)))
-                for i in range(n)
-            )
-        )
-    return buf.getvalue()
+_wav_bytes = wav_bytes
 
 
 def test_create_and_list_sessions(client: TestClient) -> None:

@@ -1,0 +1,256 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import FakeTranscriber, ManualAnalysisQueue, wav_bytes
+
+from loquor.analysis_queue import InlineAnalysisQueue
+from loquor.rehearsal import db as rdb
+from loquor.rehearsal.feedback import (
+    Feedback,
+    FeedbackFailed,
+    FeedbackOverall,
+    FeedbackRequest,
+    FeedbackUnavailable,
+)
+from loquor.rehearsal.script import script_from_json
+from loquor.rehearsal.service import (
+    MAX_UPLOAD_BYTES,
+    RehearsalConflict,
+    RehearsalService,
+    ScriptUnavailable,
+    UploadTooLarge,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "rehearsal_script.md"
+SPEECH = (Path(__file__).parent / "fixtures" / "speech_gaps.wav").read_bytes()
+GOOD = {
+    "echoCancellation": False,
+    "noiseSuppression": False,
+    "autoGainControl": False,
+    "sampleRate": 48000,
+}
+
+
+class FakeFeedback:
+    name = "fake-feedback"
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.requests: list[FeedbackRequest] = []
+
+    def assess(self, request: FeedbackRequest) -> Feedback:
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        return Feedback(FeedbackOverall(["bom"], [], []), [])
+
+
+class RaisingTranscriber:
+    def transcribe(self, wav_path: Path, language: str = "en") -> Any:
+        raise RuntimeError("boom")
+
+
+class CountingTranscriber(FakeTranscriber):
+    calls = 0
+
+    def transcribe(self, wav_path: Path, language: str = "en") -> Any:
+        self.calls += 1
+        return super().transcribe(wav_path, language)
+
+
+def make(
+    tmp_path: Path,
+    queue: Any = None,
+    transcriber: Any = None,
+    feedback: Any = None,
+    script_path: Path | None = None,
+    use_default_script: bool = True,
+) -> tuple[RehearsalService, Any, Any]:
+    if script_path is None and use_default_script:
+        script_path = tmp_path / "roteiro.md"
+        script_path.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    rec = tmp_path / "rec"
+    rec.mkdir(exist_ok=True)
+    tr = transcriber or FakeTranscriber()
+    fb = feedback or FakeFeedback()
+    svc = RehearsalService(
+        db_path=tmp_path / "r.db",
+        recordings_dir=rec,
+        script_path=script_path,
+        get_transcriber=lambda: tr,
+        queue=queue or InlineAnalysisQueue(),
+        feedback=fb,
+    )
+    return svc, rdb.connect(tmp_path / "r.db"), fb
+
+
+def submit(svc: RehearsalService, conn: Any, sid: int, slide: int = 1, **kw: Any) -> Any:
+    audio = kw.pop("audio", None) or SPEECH
+    return svc.submit_segment(conn, sid, audio, GOOD, slide, 0, 500)
+
+
+def test_start_snapshots_the_script_and_defaults(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    s = rdb.get_session(conn, sid)
+    assert s is not None
+    assert s.status == "recording"
+    assert len(script_from_json(s.script_json).slides) == 4
+    assert s.script_path == str(tmp_path / "roteiro.md")
+
+
+def test_session_keeps_its_own_script_snapshot(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    path = tmp_path / "roteiro.md"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "---\n\n# Antecipação", '## S5 — Extra · ⏱ 0:10\n"Mais."\n\n---\n\n# Antecipação'
+        ),
+        encoding="utf-8",
+    )
+    s = rdb.get_session(conn, sid)
+    assert s is not None
+    assert len(script_from_json(s.script_json).slides) == 4
+    assert len(svc.load_script().slides) == 5
+
+
+def test_start_without_script_path_raises_script_unavailable(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, use_default_script=False)
+    with pytest.raises(ScriptUnavailable):
+        svc.start(conn, 250)
+
+
+def test_submit_segment_stores_wav_intervals_and_queues_analysis(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    svc, conn, _ = make(tmp_path, queue=q)
+    sid = svc.start(conn, 250)
+    receipt = submit(svc, conn, sid, 2)
+    assert receipt.slide_n == 2 and receipt.part == 1
+    assert receipt.verification.ok
+    seg = rdb.get_segment(conn, receipt.segment_id)
+    assert seg is not None
+    assert Path(seg.wav_path).is_file() and Path(seg.raw_wav_path).is_file()
+    assert seg.analysis_status == "pending"
+    assert rdb.get_intervals(conn, seg.id)
+    assert len(q.jobs) == 1
+    q.drain()
+    seg = rdb.get_segment(conn, receipt.segment_id)
+    assert seg is not None
+    assert seg.analysis_status == "done"
+    assert seg.asr_words_json is not None and "hello" in seg.asr_words_json
+    assert isinstance(json.loads(seg.nuclei_json or "null"), list)
+
+
+def test_parts_increment_within_a_slide(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    assert submit(svc, conn, sid, 3).part == 1
+    assert submit(svc, conn, sid, 3).part == 2
+
+
+def test_silent_segment_is_analysed_as_no_words(tmp_path: Path) -> None:
+    tr = CountingTranscriber()
+    svc, conn, _ = make(tmp_path, transcriber=tr)
+    sid = svc.start(conn, 250)
+    r = submit(svc, conn, sid, audio=wav_bytes(0.3, silence=True))
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None
+    assert seg.analysis_status == "done"
+    assert seg.asr_words_json == "[]"
+    assert tr.calls == 0
+
+
+def test_submit_after_finish_is_a_conflict(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    svc.finish(conn, sid)
+    with pytest.raises(RehearsalConflict):
+        submit(svc, conn, sid)
+
+
+def test_submit_out_of_range_slide_is_a_conflict(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    for n in (0, 5):
+        with pytest.raises(RehearsalConflict):
+            submit(svc, conn, sid, n)
+
+
+def test_upload_over_limit_is_rejected(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    with pytest.raises(UploadTooLarge):
+        submit(svc, conn, sid, audio=bytes(MAX_UPLOAD_BYTES + 1))
+
+
+def test_analysis_failure_is_recorded_not_raised(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, transcriber=RaisingTranscriber())
+    sid = svc.start(conn, 250)
+    r = submit(svc, conn, sid)
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None
+    assert seg.analysis_status == "failed"
+    assert seg.analysis_error is not None and "RuntimeError" in seg.analysis_error
+
+
+def test_finish_queues_feedback_after_segments_and_stores_result(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    svc, conn, fb = make(tmp_path, queue=q)
+    sid = svc.start(conn, 250)
+    submit(svc, conn, sid, 1)
+    svc.finish(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None
+    assert s.status == "finished" and s.feedback_status == "pending"
+    assert s.feedback_model == "fake-feedback"
+    assert len(q.jobs) == 2
+    q.drain()
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.feedback_status == "done"
+    assert json.loads(s.feedback_json or "{}")["overall"]["strengths"] == ["bom"]
+    req = fb.requests[0]
+    assert len(req.slides) == 4
+    assert req.slides[0].status == "spoken" and req.slides[0].transcript == "hello world"
+    assert req.slides[1].status == "skipped"
+
+
+def test_feedback_unavailable_is_recorded(tmp_path: Path) -> None:
+    fb = FakeFeedback(FeedbackUnavailable("sem parecer"))
+    svc, conn, _ = make(tmp_path, feedback=fb)
+    sid = svc.start(conn, 250)
+    svc.finish(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None
+    assert s.feedback_status == "unavailable" and s.feedback_error == "sem parecer"
+
+
+def test_retry_feedback_only_from_failed_or_unavailable(tmp_path: Path) -> None:
+    fb = FakeFeedback(FeedbackFailed("falhou"))
+    svc, conn, _ = make(tmp_path, feedback=fb)
+    sid = svc.start(conn, 250)
+    svc.finish(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.feedback_status == "failed"
+    fb.error = None
+    svc.retry_feedback(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.feedback_status == "done"
+    n = len(fb.requests)
+    with pytest.raises(RehearsalConflict):
+        svc.retry_feedback(conn, sid)
+    assert len(fb.requests) == n
+
+
+def test_requeue_unfinished_resubmits_pending_segments(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    svc, conn, _ = make(tmp_path, queue=q)
+    sid = svc.start(conn, 250)
+    submit(svc, conn, sid, 1)
+    submit(svc, conn, sid, 2)
+    q.jobs.clear()
+    assert svc.requeue_unfinished(conn) == 2
+    q.drain()
+    assert rdb.unfinished_segment_ids(conn) == []

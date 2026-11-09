@@ -1,7 +1,11 @@
 """Shared fake ASR/alignment engines so API tests never load real models."""
 
+import io
 import json
+import math
+import struct
 import subprocess
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -164,3 +168,21 @@ class FakeClaude:
         if self.raises is not None:
             raise self.raises
         return subprocess.CompletedProcess(args, self.returncode, self.stdout, self.stderr)
+
+
+def wav_bytes(seconds: float = 0.5, sample_rate: int = 48000, silence: bool = False) -> bytes:
+    """A mono 16-bit wav: a 220 Hz sine, or zeros when `silence`."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        n = int(sample_rate * seconds)
+        amp = 0 if silence else 15000
+        w.writeframes(
+            b"".join(
+                struct.pack("<h", int(amp * math.sin(2 * math.pi * 220 * i / sample_rate)))
+                for i in range(n)
+            )
+        )
+    return buf.getvalue()

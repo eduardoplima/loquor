@@ -35,6 +35,10 @@ def transcribe_words(
     return transcriber.transcribe(wav_path, language=language)
 
 
+# One model, one inference at a time: the game turn and the rehearsal worker share it.
+_TRANSCRIBE_LOCK = threading.Lock()
+
+
 @lru_cache(maxsize=1)
 def _model() -> Any:
     import torch
@@ -61,12 +65,13 @@ class CrisperWhisperTranscriber:
         shared_model()
 
     def transcribe(self, wav_path: Path, language: str = "en") -> list[TranscriptWord]:
-        result = shared_model().transcribe(
-            str(wav_path),
-            language=language,
-            word_timestamps=True,
-            hallucination_mitigation=False,
-        )
+        with _TRANSCRIBE_LOCK:
+            result = shared_model().transcribe(
+                str(wav_path),
+                language=language,
+                word_timestamps=True,
+                hallucination_mitigation=False,
+            )
         return [
             TranscriptWord(
                 text=w.word.strip(),

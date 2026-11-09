@@ -1,0 +1,280 @@
+"""The rehearsal workflow: start a session, take one audio segment per slide, analyse them
+later on the single analysis worker, finish, and ask for discourse feedback.
+
+Writes only to the rehearsal database. Silence detection happens at upload (cheap, needs
+the audio); ASR and syllable nuclei are deferred jobs."""
+
+import json
+import logging
+import sqlite3
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from loquor.analysis_queue import AnalysisQueue
+from loquor.asr import Transcriber, transcribe_words
+from loquor.audio.capture import CaptureVerification, verify_capture_settings
+from loquor.audio.normalize import normalize_to_analysis_wav
+from loquor.audio.syllable_nuclei import detect_syllable_nuclei
+from loquor.audio.vad import detect_intervals
+from loquor.db import transaction
+from loquor.game.worker import words_to_json
+from loquor.rehearsal import db
+from loquor.rehearsal.feedback import (
+    FeedbackFailed,
+    FeedbackProvider,
+    FeedbackUnavailable,
+    build_feedback_request,
+    feedback_to_json,
+)
+from loquor.rehearsal.script import (
+    Script,
+    ScriptError,
+    parse_script,
+    script_from_json,
+    script_to_json,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+MIN_SPEECH_MS = 100
+LANGUAGE = "pt"
+
+
+class RehearsalNotFound(Exception):
+    pass
+
+
+class RehearsalConflict(Exception):
+    pass
+
+
+class UploadTooLarge(Exception):
+    pass
+
+
+class ScriptUnavailable(Exception):
+    """The script path is unset or the file is missing or unparseable. User-facing."""
+
+
+@dataclass(frozen=True)
+class SegmentReceipt:
+    segment_id: int
+    slide_n: int
+    part: int
+    duration_ms: int
+    verification: CaptureVerification
+
+
+class RehearsalService:
+    def __init__(
+        self,
+        *,
+        db_path: Path,
+        recordings_dir: Path,
+        script_path: Path | None,
+        get_transcriber: Callable[[], Transcriber],
+        queue: AnalysisQueue,
+        feedback: FeedbackProvider,
+    ) -> None:
+        self.db_path = db_path
+        self.recordings_dir = recordings_dir
+        self.script_path = script_path
+        self.get_transcriber = get_transcriber
+        self.queue = queue
+        self.feedback = feedback
+
+    def load_script(self) -> Script:
+        if self.script_path is None:
+            raise ScriptUnavailable("Nenhum roteiro configurado (LOQUOR_REHEARSAL_SCRIPT).")
+        try:
+            return parse_script(self.script_path.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise ScriptUnavailable(f"Não foi possível ler o roteiro: {error}") from error
+        except (ScriptError, UnicodeDecodeError) as error:
+            raise ScriptUnavailable(f"Roteiro inválido: {error}") from error
+
+    def start(self, conn: sqlite3.Connection, pause_threshold_ms: int) -> int:
+        script = self.load_script()
+        return db.create_session(
+            conn,
+            pause_threshold_ms=pause_threshold_ms,
+            script_json=script_to_json(script),
+            script_path=str(self.script_path),
+            language=LANGUAGE,
+        )
+
+    def _session(self, conn: sqlite3.Connection, session_id: int) -> db.RehearsalSession:
+        session = db.get_session(conn, session_id)
+        if session is None:
+            raise RehearsalNotFound(f"session {session_id}")
+        return session
+
+    def submit_segment(
+        self,
+        conn: sqlite3.Connection,
+        session_id: int,
+        audio: bytes,
+        capture_settings: dict[str, Any],
+        slide_n: int,
+        client_started_ms: int | None,
+        client_ended_ms: int | None,
+    ) -> SegmentReceipt:
+        session = self._session(conn, session_id)
+        if session.status != "recording":
+            raise RehearsalConflict("A sessão não está gravando.")
+        if not 1 <= slide_n <= len(script_from_json(session.script_json).slides):
+            raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
+        if len(audio) > MAX_UPLOAD_BYTES:
+            raise UploadTooLarge(f"Áudio acima de {MAX_UPLOAD_BYTES} bytes.")
+
+        verification = verify_capture_settings(capture_settings)
+        stem = uuid.uuid4().hex
+        raw_path = self.recordings_dir / f"{stem}.raw.wav"
+        raw_path.write_bytes(audio)
+        norm = normalize_to_analysis_wav(raw_path, self.recordings_dir / f"{stem}.wav")
+        intervals = detect_intervals(norm.path)
+
+        with transaction(conn):
+            part = db.next_part(conn, session_id, slide_n)
+            segment_id = db.create_segment(
+                conn,
+                session_id=session_id,
+                slide_n=slide_n,
+                part=part,
+                client_started_ms=client_started_ms,
+                client_ended_ms=client_ended_ms,
+                raw_wav_path=str(raw_path),
+                wav_path=str(norm.path),
+                sample_rate=norm.sample_rate,
+                duration_ms=norm.duration_ms,
+                capture_meta=json.dumps(
+                    {"settings": capture_settings, "verification": verification.__dict__}
+                ),
+            )
+        # replace_intervals opens its own transaction, so it cannot nest in the one above.
+        # The analysis job is queued only after both writes, so it never sees half a segment.
+        db.replace_intervals(conn, segment_id, intervals)
+        self._enqueue_analysis(segment_id)
+        return SegmentReceipt(segment_id, slide_n, part, norm.duration_ms, verification)
+
+    def _enqueue_analysis(self, segment_id: int) -> None:
+        self.queue.submit(lambda: self.analyze_segment(segment_id))
+
+    def analyze_segment(self, segment_id: int) -> None:
+        """Worker job on its own connection. Never raises: failures are stored."""
+        try:
+            conn = db.connect(self.db_path)
+        except Exception:
+            logger.exception("rehearsal analysis could not open the database")
+            return
+        try:
+            segment = db.get_segment(conn, segment_id)
+            if segment is None:
+                return
+            db.set_segment_analysis(conn, segment_id, "running")
+            try:
+                wav = Path(segment.wav_path)
+                speech_ms = sum(
+                    i.end_ms - i.start_ms
+                    for i in db.get_intervals(conn, segment_id)
+                    if i.kind == "speech"
+                )
+                words = (
+                    transcribe_words(self.get_transcriber(), wav, LANGUAGE)
+                    if speech_ms >= MIN_SPEECH_MS
+                    else []
+                )
+                try:
+                    nuclei = detect_syllable_nuclei(wav)
+                except Exception:
+                    logger.exception("syllable nuclei failed for rehearsal segment %s", segment_id)
+                    nuclei = []
+                db.set_segment_analysis(
+                    conn,
+                    segment_id,
+                    "done",
+                    asr_words_json=words_to_json(words),
+                    nuclei_json=json.dumps(nuclei),
+                )
+            except Exception as error:
+                db.set_segment_analysis(
+                    conn, segment_id, "failed", f"{type(error).__name__}: {error}"
+                )
+        except Exception:
+            logger.exception("rehearsal analysis of segment %s failed", segment_id)
+        finally:
+            conn.close()
+
+    def finish(self, conn: sqlite3.Connection, session_id: int) -> None:
+        session = self._session(conn, session_id)
+        if session.status != "recording":
+            raise RehearsalConflict("A sessão não está gravando.")
+        db.set_session_status(conn, session_id, "finished")
+        self._queue_feedback(conn, session_id)
+
+    def abandon(self, conn: sqlite3.Connection, session_id: int) -> None:
+        session = self._session(conn, session_id)
+        if session.status != "recording":
+            raise RehearsalConflict("A sessão não está gravando.")
+        db.set_session_status(conn, session_id, "abandoned")
+
+    def retry_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:
+        session = self._session(conn, session_id)
+        if session.status != "finished" or session.feedback_status not in (
+            "failed",
+            "unavailable",
+        ):
+            raise RehearsalConflict("O parecer não está em estado de nova tentativa.")
+        self._queue_feedback(conn, session_id)
+
+    def _queue_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:
+        db.set_feedback(conn, session_id, "pending", model=self.feedback.name)
+        self.queue.submit(lambda: self.request_feedback(session_id))
+
+    def request_feedback(self, session_id: int) -> None:
+        """Worker job on its own connection. Never raises: the outcome is stored."""
+        try:
+            conn = db.connect(self.db_path)
+        except Exception:
+            logger.exception("rehearsal feedback could not open the database")
+            return
+        try:
+            session = db.get_session(conn, session_id)
+            if session is None or session.status != "finished":
+                return
+            model = self.feedback.name
+            try:
+                request = build_feedback_request(
+                    script_from_json(session.script_json), db.list_segments(conn, session_id)
+                )
+                result = self.feedback.assess(request)
+            except FeedbackUnavailable as error:
+                db.set_feedback(conn, session_id, "unavailable", error=str(error), model=model)
+            except FeedbackFailed as error:
+                db.set_feedback(conn, session_id, "failed", error=str(error), model=model)
+            except Exception as error:
+                db.set_feedback(
+                    conn,
+                    session_id,
+                    "failed",
+                    error=f"{type(error).__name__}: {error}",
+                    model=model,
+                )
+            else:
+                db.set_feedback(
+                    conn, session_id, "done", feedback_json=feedback_to_json(result), model=model
+                )
+        except Exception:
+            logger.exception("rehearsal feedback for session %s failed", session_id)
+        finally:
+            conn.close()
+
+    def requeue_unfinished(self, conn: sqlite3.Connection) -> int:
+        ids = db.unfinished_segment_ids(conn)
+        for segment_id in ids:
+            self._enqueue_analysis(segment_id)
+        return len(ids)

@@ -1,6 +1,9 @@
 """Shared fake ASR/alignment engines so API tests never load real models."""
 
+import json
+import subprocess
 from pathlib import Path
+from typing import Any
 
 from loquor.asr import TranscriptWord
 from loquor.modea.align import AlignmentSpan
@@ -132,3 +135,32 @@ class ManualAnalysisQueue:
 
     def shutdown(self) -> None:
         pass
+
+
+CLAUDE_GOOD = {"segments": [{"speaker": "clerk", "text": "Show me the letter?"}],
+               "scene_status": "ongoing"}
+
+
+def _result(**fields: Any) -> str:
+    """A `claude -p --output-format json` result, successful unless fields say otherwise."""
+    base = {"type": "result", "subtype": "success", "is_error": False, "api_error_status": None,
+            "result": json.dumps(CLAUDE_GOOD), "structured_output": CLAUDE_GOOD}
+    return json.dumps({**base, **fields})
+
+
+class FakeClaude:
+    """Stands in for subprocess.run and records how it was called."""
+
+    def __init__(self, stdout: str | None = None, returncode: int = 0, stderr: str = "",
+                 raises: Exception | None = None) -> None:
+        self.stdout = _result() if stdout is None else stdout
+        self.returncode, self.stderr, self.raises = returncode, stderr, raises
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        cwd = Path(kwargs["cwd"])
+        self.calls.append({"args": args, "kwargs": kwargs,
+                           "cwd_listing": sorted(p.name for p in cwd.iterdir())})
+        if self.raises is not None:
+            raise self.raises
+        return subprocess.CompletedProcess(args, self.returncode, self.stdout, self.stderr)

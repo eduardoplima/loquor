@@ -3,9 +3,9 @@
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
+from fakes import FakeClaude, _result
 
 from loquor.game.claude_gm import ClaudeGameMaster
 from loquor.game.gm import (
@@ -30,32 +30,6 @@ SPEC = ScenarioSpec(
 OPENING = GMReply((Segment("narrator", "Rain hammers the roof."),), "ongoing")
 HISTORY = [HistoryItem("gm", canonical_json(OPENING)),
            HistoryItem("player", "I need [UM] a stamp please")]
-GOOD = {"segments": [{"speaker": "clerk", "text": "Show me the letter?"}],
-        "scene_status": "ongoing"}
-
-
-def _result(**fields: Any) -> str:
-    base = {"type": "result", "subtype": "success", "is_error": False, "api_error_status": None,
-            "result": json.dumps(GOOD), "structured_output": GOOD}
-    return json.dumps({**base, **fields})
-
-
-class FakeClaude:
-    """Stands in for subprocess.run and records how it was called."""
-
-    def __init__(self, stdout: str | None = None, returncode: int = 0, stderr: str = "",
-                 raises: Exception | None = None) -> None:
-        self.stdout = _result() if stdout is None else stdout
-        self.returncode, self.stderr, self.raises = returncode, stderr, raises
-        self.calls: list[dict[str, Any]] = []
-
-    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        cwd = Path(kwargs["cwd"])
-        self.calls.append({"args": args, "kwargs": kwargs,
-                           "cwd_listing": sorted(p.name for p in cwd.iterdir())})
-        if self.raises is not None:
-            raise self.raises
-        return subprocess.CompletedProcess(args, self.returncode, self.stdout, self.stderr)
 
 
 def _option(args: list[str], name: str) -> str:

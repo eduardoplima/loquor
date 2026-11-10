@@ -19,12 +19,9 @@ Anthropic) or the Codex CLI (`LOQUOR_GM=codex`, text goes to OpenAI). Both are a
 harnesses: they must only ever run in an empty directory, Claude with `--tools ""` and Codex
 with the read-only sandbox, never in this repo. Ask before adding any other hosted dependency.
 
-The rehearsal view (`#rehearsal`, "Ensaio") is a fourth view for practising the owner's
-dissertation defense in pt-BR against a script and a reveal.js deck. It has its own
-`rehearsal.db` and routes and shares no axis or table with the three modes. Cadence metrics
-are language-independent only (no pause location, no repairs). Discourse feedback goes
-through the same `claude -p` recipe (shared `claude_cli`), sending script and transcript
-text. Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
+The rehearsal view (`#rehearsal`) has its own `rehearsal.db` and routes, shares no axis with the
+three modes, and sends script and transcript text for feedback via the shared `claude_cli`.
+Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
 
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
 boring, readable, tested code over clever code.

@@ -15,10 +15,9 @@ import {
   retryFeedback,
   uploadSegment,
   type RehearsalReport,
-  type RehearsalSummary,
   type Script,
 } from "./rehearsalApi";
-import { formatClock as clockS, renderRehearsalReport } from "./rehearsalReport";
+import { formatClock, renderRehearsalReport, sessionRowHtml } from "./rehearsalReport";
 import {
   initialRehearsalState,
   transition,
@@ -41,26 +40,7 @@ export interface RehearsalViewHandle {
 }
 
 const REPORT_POLL_MS = 2000;
-const STATUS_PT = { recording: "em andamento", finished: "concluído", abandoned: "abandonado" } as const;
-
-/** `2026-11-09T10:05:00` -> `09/11 10:05`. */
-function shortDate(iso: string): string {
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-export function sessionRowHtml(r: RehearsalSummary, totalSlides: number | null): string {
-  const slides = totalSlides === null ? `${r.slides_recorded}` : `${r.slides_recorded}/${totalSlides}`;
-  return `<li><a href="#rehearsal-report=${r.id}">${shortDate(r.started_at)} · ${STATUS_PT[r.status]} · ${slides} slides · ${clockS(r.total_actual_s)} de ${clockS(r.total_target_s)}</a></li>`;
-}
-
 const now = () => Math.round(performance.now());
-
-function formatClock(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
@@ -170,7 +150,7 @@ export function initRehearsal(): RehearsalViewHandle {
     if (script && state.slide > 0) {
       const slide = script.slides[state.slide - 1];
       const part = state.part > 1 ? ` · parte ${state.part}` : "";
-      progressEl.textContent = `S${slide.n} de ${script.slides.length} · alvo ${formatClock(slide.target_s * 1000)}${part}`;
+      progressEl.textContent = `S${slide.n} de ${script.slides.length} · alvo ${formatClock(slide.target_s)}${part}`;
     } else progressEl.textContent = script ? `${script.slides.length} slides` : "";
     renderClock();
   }
@@ -182,7 +162,7 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   function renderClock(): void {
-    clockEl.textContent = formatClock(currentElapsed());
+    clockEl.textContent = formatClock(Math.floor(currentElapsed() / 1000));
   }
 
   function startClock(): void {
@@ -281,7 +261,7 @@ export function initRehearsal(): RehearsalViewHandle {
 
   function renderSummary(): void {
     summaryEl.textContent = script
-      ? `${script.slides.length} slides · ⏱ ${clockS(script.total_target_s)} · ${script.checkpoints.length} checkpoints`
+      ? `${script.slides.length} slides · ⏱ ${formatClock(script.total_target_s)} · ${script.checkpoints.length} checkpoints`
       : "";
   }
 

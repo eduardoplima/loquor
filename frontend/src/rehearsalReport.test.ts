@@ -1,17 +1,23 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RehearsalReport, SlideReport } from "./rehearsalApi";
 import {
   checkpointsHtml,
   feedbackHtml,
   formatClock,
   formatDelta,
+  renderRehearsalReport,
+  sessionRowHtml,
   slidesHtml,
   totalsHtml,
 } from "./rehearsalReport";
 
 // timelineHtml localises its legend through i18n, which reads the document language.
-beforeAll(() => {
+const realDocument = (globalThis as { document?: unknown }).document;
+beforeEach(() => {
   (globalThis as { document?: unknown }).document = { documentElement: { lang: "en" } };
+});
+afterEach(() => {
+  (globalThis as { document?: unknown }).document = realDocument;
 });
 
 const pauses = { count: 2, total_ms: 3000, mean_ms: 1500, max_ms: 2500, per_minute: 3.5, histogram: [] };
@@ -154,5 +160,75 @@ describe("feedbackHtml", () => {
       expect(h).toContain(`<span class="coverage coverage-${c}">${c}</span>`);
     for (const w of ["Pontos fortes", "Problemas", "Sugestões", "clara", "longa", "cortar", "ponto A", "desvio B"])
       expect(h).toContain(w);
+  });
+});
+
+describe("escaping and coverage validation", () => {
+  it("escapes slide title and transcript", () => {
+    const h = slidesHtml(report({ slides: [slide({ title: "<b>T</b>", transcript: "x <b>y</b>" })] }));
+    expect(h).toContain("&lt;b&gt;T&lt;/b&gt;");
+    expect(h).toContain("x &lt;b&gt;y&lt;/b&gt;");
+    expect(h).not.toContain("<b>");
+  });
+  it("renders an unknown coverage as a dash without a class", () => {
+    const h = feedbackHtml(
+      report({
+        feedback_status: "done",
+        feedback: {
+          overall: { strengths: [], issues: [], suggestions: [] },
+          slides: [{ n: 1, coverage: 'x" onload="1' as never, missed_points: [], digressions: [], note: "" }],
+        },
+      }),
+    );
+    expect(h).toContain('<span class="coverage">—</span>');
+    expect(h).not.toContain("onload");
+  });
+});
+
+describe("sessionRowHtml", () => {
+  const row = {
+    id: 7, started_at: "2026-11-09T21:05:00", finished_at: null, status: "finished" as const,
+    total_actual_s: 760, total_target_s: 2035, slides_recorded: 12,
+  };
+  it("links to the report with date, status, slides and clocks", () => {
+    const d = new Date(row.started_at);
+    const p = (n: number) => String(n).padStart(2, "0");
+    const when = `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const h = sessionRowHtml(row, 35);
+    expect(h).toContain('href="#rehearsal-report=7"');
+    expect(h).toContain(when);
+    expect(h).toContain("concluído");
+    expect(h).toContain("12/35 slides");
+    expect(h).toContain("12:40 de 33:55");
+  });
+  it("uses Portuguese status words and omits the total when unknown", () => {
+    expect(sessionRowHtml({ ...row, status: "recording" }, null)).toContain("em andamento");
+    expect(sessionRowHtml({ ...row, status: "abandoned" }, null)).toContain("abandonado");
+    expect(sessionRowHtml(row, null)).toContain("12 slides");
+    expect(sessionRowHtml(row, null)).not.toContain("12/");
+  });
+});
+
+describe("renderRehearsalReport", () => {
+  it("wires the retry button to the action", () => {
+    let handler: (() => void) | undefined;
+    let selected = "";
+    const container = {
+      innerHTML: "",
+      querySelector(sel: string) {
+        selected = sel;
+        return { addEventListener: (_: string, fn: () => void) => (handler = fn) };
+      },
+    };
+    let calls = 0;
+    renderRehearsalReport(
+      container as unknown as HTMLElement,
+      report({ feedback_status: "failed", feedback_error: "x" }),
+      { retryFeedback: () => calls++ },
+    );
+    expect(container.innerHTML).toContain("rehearsal-feedback-retry");
+    expect(selected).toBe("#rehearsal-feedback-retry");
+    handler?.();
+    expect(calls).toBe(1);
   });
 });

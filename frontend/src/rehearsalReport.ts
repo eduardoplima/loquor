@@ -2,7 +2,7 @@
  * and the discourse feedback. Portuguese copy lives here, never in i18n.ts. Rehearsal numbers
  * stand on their own axis: read-aloud-ish delivery of a known script, not formulation. */
 
-import type { RehearsalReport, SlideReport } from "./rehearsalApi";
+import type { RehearsalReport, RehearsalSummary, SlideReport } from "./rehearsalApi";
 import { timelineHtml } from "./speaking";
 import { escapeHtml } from "./ui";
 
@@ -98,6 +98,12 @@ export function slidesHtml(report: RehearsalReport): string {
 const list = (items: string[], cls = ""): string =>
   items.length ? `<ul${cls ? ` class="${cls}"` : ""}>${items.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>` : "";
 
+const COVERAGES = ["completa", "parcial", "omitida"];
+
+function coverageBadge(c: string): string {
+  return COVERAGES.includes(c) ? `<span class="coverage coverage-${c}">${c}</span>` : `<span class="coverage">—</span>`;
+}
+
 export function feedbackHtml(report: RehearsalReport): string {
   const head = "<h3>Parecer</h3>";
   switch (report.feedback_status) {
@@ -115,7 +121,7 @@ export function feedbackHtml(report: RehearsalReport): string {
       const slides = f.slides
         .map(
           (s) => `<div class="fb-slide"><strong>S${s.n}</strong>
-            <span class="coverage coverage-${s.coverage}">${s.coverage}</span>
+            ${coverageBadge(s.coverage)}
             ${s.missed_points.length ? `<small>Faltou:</small>${list(s.missed_points, "small")}` : ""}
             ${s.digressions.length ? `<small>Digressões:</small>${list(s.digressions, "small")}` : ""}
             <p>${escapeHtml(s.note)}</p></div>`,
@@ -135,4 +141,18 @@ export function renderRehearsalReport(
 ): void {
   container.innerHTML = [totalsHtml(report), checkpointsHtml(report), slidesHtml(report), feedbackHtml(report)].join("");
   container.querySelector("#rehearsal-feedback-retry")?.addEventListener("click", actions.retryFeedback);
+}
+
+const STATUS_PT = { recording: "em andamento", finished: "concluído", abandoned: "abandonado" } as const;
+
+/** `2026-11-09T10:05:00` -> `09/11 10:05`. */
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function sessionRowHtml(r: RehearsalSummary, totalSlides: number | null): string {
+  const slides = totalSlides === null ? `${r.slides_recorded}` : `${r.slides_recorded}/${totalSlides}`;
+  return `<li><a href="#rehearsal-report=${r.id}">${shortDate(r.started_at)} · ${STATUS_PT[r.status]} · ${slides} slides · ${formatClock(r.total_actual_s)} de ${formatClock(r.total_target_s)}</a></li>`;
 }

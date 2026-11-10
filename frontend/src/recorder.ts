@@ -4,17 +4,27 @@ import { encodeWav } from "./wav";
 export class PcmRecorder {
   private context: AudioContext | null = null;
   private chunks: Float32Array[] = [];
+  protected sampleRate = 48000;
 
   async start(stream: MediaStream): Promise<void> {
     this.chunks = [];
     this.context = new AudioContext();
+    this.sampleRate = this.context.sampleRate;
     await this.context.audioWorklet.addModule("/pcm-worklet.js");
     const source = this.context.createMediaStreamSource(stream);
     const worklet = new AudioWorkletNode(this.context, "pcm-writer");
     worklet.port.onmessage = (e: MessageEvent<Float32Array>) => {
-      this.chunks.push(e.data);
+      this.pushChunk(e.data);
     };
     source.connect(worklet);
+  }
+
+  protected pushChunk(chunk: Float32Array): void {
+    this.chunks.push(chunk);
+  }
+
+  protected started(): boolean {
+    return this.context !== null;
   }
 
   async cancel(): Promise<void> {
@@ -24,12 +34,21 @@ export class PcmRecorder {
     this.chunks = [];
   }
 
+  /** Encodes what has been captured since start()/the last cut() and keeps recording. */
+  cut(): Blob {
+    if (!this.started()) throw new Error("recorder not started");
+    return this.encodeChunks();
+  }
+
   async stop(): Promise<Blob> {
     if (!this.context) throw new Error("recorder not started");
-    const sampleRate = this.context.sampleRate;
+    const blob = this.encodeChunks();
     await this.context.close();
     this.context = null;
+    return blob;
+  }
 
+  private encodeChunks(): Blob {
     const total = this.chunks.reduce((n, c) => n + c.length, 0);
     const samples = new Float32Array(total);
     let offset = 0;
@@ -38,6 +57,6 @@ export class PcmRecorder {
       offset += chunk.length;
     }
     this.chunks = [];
-    return new Blob([encodeWav(samples, sampleRate)], { type: "audio/wav" });
+    return new Blob([encodeWav(samples, this.sampleRate)], { type: "audio/wav" });
   }
 }

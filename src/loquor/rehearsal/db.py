@@ -201,12 +201,12 @@ def set_feedback(
     )
 
 
-def next_part(conn: sqlite3.Connection, session_id: int, slide_n: int) -> int:
+def segment_exists(conn: sqlite3.Connection, session_id: int, slide_n: int, part: int) -> bool:
     row = conn.execute(
-        "SELECT MAX(part) FROM rehearsal_segments WHERE session_id = ? AND slide_n = ?",
-        (session_id, slide_n),
+        "SELECT 1 FROM rehearsal_segments WHERE session_id = ? AND slide_n = ? AND part = ?",
+        (session_id, slide_n, part),
     ).fetchone()
-    return 1 if row[0] is None else int(row[0]) + 1
+    return row is not None
 
 
 def create_segment(

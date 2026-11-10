@@ -162,17 +162,41 @@ export async function createRehearsal(
   return parse(await fetch(`${BASE}/sessions`, post(body)));
 }
 
+/** The server's answer to a part it already stored (`service.DUPLICATE_SEGMENT`). */
+const DUPLICATE_SEGMENT = "segmento já recebido";
+
+/** A resend of a part the server already has: the earlier attempt landed but its response
+ * was lost. The upload is done, not failed. */
+export function isDuplicateSegment(status: number, detail: string | undefined): boolean {
+  return status === 409 && detail === DUPLICATE_SEGMENT;
+}
+
+/** Uploads one part. Parts are numbered by the client, so a retry that arrives after a later
+ * part keeps its place. Resolves to null when the server already had this part. */
 export async function uploadSegment(
   sessionId: number,
   wav: Blob,
   settings: MediaTrackSettings,
-  meta: { slide_n: number; client_started_ms: number | null; client_ended_ms: number | null },
-): Promise<SegmentReceipt> {
+  meta: {
+    slide_n: number;
+    part: number;
+    client_started_ms: number | null;
+    client_ended_ms: number | null;
+  },
+): Promise<SegmentReceipt | null> {
   const form = new FormData();
-  form.append("audio", wav, `slide-${meta.slide_n}.wav`);
+  form.append("audio", wav, `slide-${meta.slide_n}-${meta.part}.wav`);
   form.append("capture_meta", JSON.stringify(settings));
   form.append("segment_meta", JSON.stringify(meta));
-  return parse(await fetch(`${BASE}/sessions/${sessionId}/segments`, { method: "POST", body: form }));
+  try {
+    return await parse<SegmentReceipt>(
+      await fetch(`${BASE}/sessions/${sessionId}/segments`, { method: "POST", body: form }),
+    );
+  } catch (error) {
+    if (error instanceof RehearsalError && isDuplicateSegment(error.status, error.message))
+      return null;
+    throw error;
+  }
 }
 
 export async function finishRehearsal(sessionId: number): Promise<void> {

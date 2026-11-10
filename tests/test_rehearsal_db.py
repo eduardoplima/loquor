@@ -76,12 +76,11 @@ def test_set_feedback(conn: sqlite3.Connection) -> None:
     assert (s.feedback_status, s.feedback_error) == ("failed", "boom")
 
 
-def test_next_part_and_unique(conn: sqlite3.Connection) -> None:
+def test_slide_part_is_unique(conn: sqlite3.Connection) -> None:
     sid = _session(conn)
-    assert rdb.next_part(conn, sid, 3) == 1
     _segment(conn, sid, slide_n=3, part=1)
-    assert rdb.next_part(conn, sid, 3) == 2
-    assert rdb.next_part(conn, sid, 4) == 1
+    _segment(conn, sid, slide_n=3, part=2)
+    _segment(conn, sid, slide_n=4, part=1)
     with pytest.raises(sqlite3.IntegrityError):
         _segment(conn, sid, slide_n=3, part=1)
 

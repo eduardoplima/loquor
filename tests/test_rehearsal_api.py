@@ -54,7 +54,7 @@ def make_client(
 
 
 def post_segment(
-    client: TestClient, sid: int, slide_n: int, audio: bytes = SPEECH
+    client: TestClient, sid: int, slide_n: int, audio: bytes = SPEECH, part: int = 1
 ) -> Any:
     return client.post(
         f"/api/rehearsal/sessions/{sid}/segments",
@@ -62,7 +62,7 @@ def post_segment(
         data={
             "capture_meta": json.dumps(GOOD),
             "segment_meta": json.dumps(
-                {"slide_n": slide_n, "client_started_ms": 0, "client_ended_ms": 500}
+                {"slide_n": slide_n, "part": part, "client_started_ms": 0, "client_ended_ms": 500}
             ),
         },
     )
@@ -90,7 +90,7 @@ def test_full_take_through_the_api(tmp_path: Path) -> None:
         assert created.status_code == 201
         sid = created.json()["id"]
         assert created.json()["script"]["slides"][0]["n"] == 1
-        receipts = [post_segment(client, sid, n) for n in (1, 2, 2)]
+        receipts = [post_segment(client, sid, n, part=p) for n, p in ((1, 1), (2, 1), (2, 2))]
         assert all(r.status_code == 201 for r in receipts)
         assert [r.json()["part"] for r in receipts] == [1, 1, 2]
         assert receipts[0].json()["capture_verification"]["ok"] is True
@@ -139,6 +139,13 @@ def test_segment_conflicts_and_limits(tmp_path: Path, monkeypatch: pytest.Monkey
             data={"capture_meta": json.dumps(GOOD), "segment_meta": "not json"},
         )
         assert bad.status_code == 422
+        missing_part = client.post(
+            f"/api/rehearsal/sessions/{sid}/segments",
+            files={"audio": ("a.wav", SPEECH, "audio/wav")},
+            data={"capture_meta": json.dumps(GOOD), "segment_meta": json.dumps({"slide_n": 1})},
+        )
+        assert missing_part.status_code == 422
+        assert post_segment(client, sid, 1, part=0).status_code == 422
         monkeypatch.setattr("loquor.rehearsal.service.MAX_UPLOAD_BYTES", 10)
         assert post_segment(client, sid, 1).status_code == 413
         monkeypatch.undo()
@@ -193,3 +200,16 @@ def test_segments_route_runs_on_the_threadpool(tmp_path: Path) -> None:
     ]
     assert len(endpoints) == 1
     assert not inspect.iscoroutinefunction(endpoints[0])
+
+
+def test_duplicate_segment_is_409_and_not_stored(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        assert post_segment(client, sid, 2, part=1).status_code == 201
+        again = post_segment(client, sid, 2, part=1)
+        assert again.status_code == 409
+        assert again.json()["detail"] == "segmento já recebido"
+        rows = client.get("/api/rehearsal/sessions").json()
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+    assert rows[0]["slides_recorded"] == 1
+    assert report["slides"][1]["metrics"]["actual_s"] > 0

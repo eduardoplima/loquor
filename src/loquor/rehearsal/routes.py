@@ -36,6 +36,7 @@ class SessionStart(BaseModel):
 
 class SegmentMeta(BaseModel):
     slide_n: int = Field(ge=1)
+    part: int = Field(ge=1)  # numbered by the client, so a late retry keeps its place
     client_started_ms: int | None = Field(default=None, ge=0)
     client_ended_ms: int | None = Field(default=None, ge=0)
 
@@ -94,6 +95,7 @@ def build_router(service: RehearsalService) -> APIRouter:
                 data,
                 capture,
                 meta.slide_n,
+                meta.part,
                 meta.client_started_ms,
                 meta.client_ended_ms,
             )

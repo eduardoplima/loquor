@@ -67,6 +67,9 @@ export function initRehearsal(): RehearsalViewHandle {
   let state: RehearsalState = initialRehearsalState;
   let script: Script | null = null;
   let mic: MicCapture | null = null;
+  let micRequest: Promise<MicCapture> | null = null;
+  /** Bumped by releaseMic(): a request issued before it closes its stream when it lands. */
+  let micEpoch = 0;
   let sessionId: number | null = null;
   let queue: UploadQueue | null = null;
   /** Bumped by hide(): async work started before it must not touch the view after. */
@@ -248,13 +251,10 @@ export function initRehearsal(): RehearsalViewHandle {
   async function acquireMic(run: number): Promise<boolean> {
     if (mic) return true;
     say("Aguardando o microfone…");
+    let opened: MicCapture;
     try {
-      const opened = await openMic();
-      if (run !== generation) {
-        closeMic(opened);
-        return false;
-      }
-      mic = opened;
+      opened = await requestMic();
+      if (run !== generation) return false;
     } catch (error) {
       if (run !== generation) return false;
       const denied = error instanceof DOMException && error.name === "NotAllowedError";
@@ -266,7 +266,7 @@ export function initRehearsal(): RehearsalViewHandle {
       );
       return false;
     }
-    const s = mic.settings;
+    const s = opened.settings;
     const processing = [
       s.echoCancellation && "cancelamento de eco",
       s.noiseSuppression && "supressão de ruído",
@@ -287,10 +287,11 @@ export function initRehearsal(): RehearsalViewHandle {
     const q = new UploadQueue(async (item) => {
       const receipt = await uploadSegment(id, item.blob, settings, {
         slide_n: item.slide,
+        part: item.part,
         client_started_ms: item.startedMs,
         client_ended_ms: item.endedMs,
       });
-      if (!captureShown && q === queue) {
+      if (receipt && !captureShown && q === queue) {
         captureShown = true;
         const v = receipt.capture_verification;
         if (!v.ok) {
@@ -411,6 +412,7 @@ export function initRehearsal(): RehearsalViewHandle {
     render();
     const run = generation;
     const id = sessionId;
+    let finished = false;
     try {
       say("Enviando os últimos trechos…");
       const { failed } = await queue.drain();
@@ -425,24 +427,57 @@ export function initRehearsal(): RehearsalViewHandle {
       }
       say("Encerrando o ensaio…");
       await finishRehearsal(id);
-      if (run !== generation) return;
+      finished = run === generation;
     } catch (error) {
       if (run === generation) say(`Não foi possível encerrar: ${message(error)}`, true);
-      return;
     } finally {
       completing = false;
-      if (run === generation) render();
+      if (!finished) {
+        // Nothing more will be cut: stop listening now, so a failure (perhaps while the user
+        // is on another view) does not leave the mic open and the recorder buffering.
+        releaseCapture();
+        if (run === generation) render();
+      }
     }
-    await recorder.stop().catch(() => undefined); // the tail after the last cut is discarded
-    releaseMic();
+    if (!finished) return;
+    // Leave "finishing" before any await, so "Tentar de novo" cannot run a second finish.
     skipFailed = false;
     dispatch({ type: "FINISHED" });
+    releaseCapture(); // the tail after the last cut is discarded
     if (!section.hidden) location.hash = `#rehearsal-report=${id}`; // not if the user left
   }
 
+  function releaseCapture(): void {
+    void recorder.cancel();
+    releaseMic();
+  }
+
   function releaseMic(): void {
+    micEpoch += 1; // a request still waiting on the permission prompt closes on arrival
+    micRequest = null;
     if (mic) closeMic(mic);
     mic = null;
+  }
+
+  /** The one getUserMedia request in flight; later callers share it instead of opening a
+   * second stream that would overwrite the first and leak it. */
+  function requestMic(): Promise<MicCapture> {
+    if (micRequest) return micRequest;
+    const epoch = micEpoch;
+    const request = openMic()
+      .then((opened) => {
+        if (epoch !== micEpoch) {
+          closeMic(opened);
+          throw new Error("microfone liberado antes de abrir");
+        }
+        mic = opened;
+        return opened;
+      })
+      .finally(() => {
+        if (micRequest === request) micRequest = null;
+      });
+    micRequest = request;
+    return request;
   }
 
   /** Back to a blank view; an unfinished session is abandoned. */
@@ -568,7 +603,11 @@ export function initRehearsal(): RehearsalViewHandle {
     },
     hide() {
       section.hidden = true;
-      if (state.phase === "finishing") return; // let the upload and finish complete
+      if (state.phase === "finishing") {
+        // Let the upload and finish complete; if they already failed, stop listening.
+        if (!completing) releaseCapture();
+        return;
+      }
       reset();
     },
     isBusy: () =>

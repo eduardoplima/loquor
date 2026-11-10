@@ -56,6 +56,13 @@ class UploadTooLarge(Exception):
     pass
 
 
+class SegmentDuplicate(RehearsalConflict):
+    """This (slide, part) is already stored: a resend after a lost response."""
+
+
+DUPLICATE_SEGMENT = "segmento já recebido"
+
+
 class ScriptUnavailable(Exception):
     """The script path is unset or the file is missing or unparseable. User-facing."""
 
@@ -120,16 +127,24 @@ class RehearsalService:
         audio: bytes,
         capture_settings: dict[str, Any],
         slide_n: int,
+        part: int,
         client_started_ms: int | None,
         client_ended_ms: int | None,
     ) -> SegmentReceipt:
+        """Stores one recorded part. The client numbers the parts, so a retried upload that
+        arrives after a later part keeps its place, and a resend of a stored part is refused
+        with SegmentDuplicate before anything is written."""
         session = self._session(conn, session_id)
         if session.status != "recording":
             raise RehearsalConflict("A sessão não está gravando.")
         if not 1 <= slide_n <= len(script_from_json(session.script_json).slides):
             raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
+        if part < 1:
+            raise RehearsalConflict(f"Parte {part} inválida.")
         if len(audio) > MAX_UPLOAD_BYTES:
             raise UploadTooLarge(f"Áudio acima de {MAX_UPLOAD_BYTES} bytes.")
+        if db.segment_exists(conn, session_id, slide_n, part):
+            raise SegmentDuplicate(DUPLICATE_SEGMENT)
 
         verification = verify_capture_settings(capture_settings)
         stem = uuid.uuid4().hex
@@ -138,24 +153,29 @@ class RehearsalService:
         norm = normalize_to_analysis_wav(raw_path, self.recordings_dir / f"{stem}.wav")
         intervals = detect_intervals(norm.path)
 
-        with transaction(conn):
-            part = db.next_part(conn, session_id, slide_n)
-            segment_id = db.create_segment(
-                conn,
-                session_id=session_id,
-                slide_n=slide_n,
-                part=part,
-                client_started_ms=client_started_ms,
-                client_ended_ms=client_ended_ms,
-                raw_wav_path=str(raw_path),
-                wav_path=str(norm.path),
-                sample_rate=norm.sample_rate,
-                duration_ms=norm.duration_ms,
-                capture_meta=json.dumps(
-                    {"settings": capture_settings, "verification": verification.__dict__}
-                ),
-            )
-            db.insert_intervals(conn, segment_id, intervals)
+        try:
+            with transaction(conn):
+                segment_id = db.create_segment(
+                    conn,
+                    session_id=session_id,
+                    slide_n=slide_n,
+                    part=part,
+                    client_started_ms=client_started_ms,
+                    client_ended_ms=client_ended_ms,
+                    raw_wav_path=str(raw_path),
+                    wav_path=str(norm.path),
+                    sample_rate=norm.sample_rate,
+                    duration_ms=norm.duration_ms,
+                    capture_meta=json.dumps(
+                        {"settings": capture_settings, "verification": verification.__dict__}
+                    ),
+                )
+                db.insert_intervals(conn, segment_id, intervals)
+        except sqlite3.IntegrityError as error:
+            # A concurrent resend of the same part got in first: keep its row, drop our files.
+            raw_path.unlink(missing_ok=True)
+            norm.path.unlink(missing_ok=True)
+            raise SegmentDuplicate(DUPLICATE_SEGMENT) from error
         self._enqueue_analysis(segment_id)
         return SegmentReceipt(segment_id, slide_n, part, norm.duration_ms, verification)
 

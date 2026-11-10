@@ -20,6 +20,7 @@ from loquor.rehearsal.service import (
     RehearsalConflict,
     RehearsalService,
     ScriptUnavailable,
+    SegmentDuplicate,
     UploadTooLarge,
 )
 
@@ -86,9 +87,11 @@ def make(
     return svc, rdb.connect(tmp_path / "r.db"), fb
 
 
-def submit(svc: RehearsalService, conn: Any, sid: int, slide: int = 1, **kw: Any) -> Any:
+def submit(
+    svc: RehearsalService, conn: Any, sid: int, slide: int = 1, part: int = 1, **kw: Any
+) -> Any:
     audio = kw.pop("audio", None) or SPEECH
-    return svc.submit_segment(conn, sid, audio, GOOD, slide, 0, 500)
+    return svc.submit_segment(conn, sid, audio, GOOD, slide, part, 0, 500)
 
 
 def test_start_snapshots_the_script_and_defaults(tmp_path: Path) -> None:
@@ -144,11 +147,41 @@ def test_submit_segment_stores_wav_intervals_and_queues_analysis(tmp_path: Path)
     assert isinstance(json.loads(seg.nuclei_json or "null"), list)
 
 
-def test_parts_increment_within_a_slide(tmp_path: Path) -> None:
+def test_parts_are_stored_as_sent(tmp_path: Path) -> None:
     svc, conn, _ = make(tmp_path)
     sid = svc.start(conn, 250)
-    assert submit(svc, conn, sid, 3).part == 1
-    assert submit(svc, conn, sid, 3).part == 2
+    # Part 2 arriving first (part 1's upload was retried) must not take part 1's number.
+    late = submit(svc, conn, sid, 3, part=2)
+    early = submit(svc, conn, sid, 3, part=1)
+    assert (late.part, early.part) == (2, 1)
+    stored = {s.id: s.part for s in rdb.list_segments(conn, sid)}
+    assert stored == {late.segment_id: 2, early.segment_id: 1}
+
+
+def test_duplicate_part_is_a_conflict_and_writes_nothing(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    submit(svc, conn, sid, 3, part=1)
+    files_before = sorted(svc.recordings_dir.iterdir())
+    with pytest.raises(SegmentDuplicate, match="segmento já recebido"):
+        submit(svc, conn, sid, 3, part=1)
+    assert isinstance(SegmentDuplicate("x"), RehearsalConflict)
+    assert len(rdb.list_segments(conn, sid)) == 1
+    assert sorted(svc.recordings_dir.iterdir()) == files_before
+
+
+def test_duplicate_that_races_past_the_check_is_a_conflict_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    submit(svc, conn, sid, 3, part=1)
+    files_before = sorted(svc.recordings_dir.iterdir())
+    monkeypatch.setattr(rdb, "segment_exists", lambda *args: False)  # the UNIQUE index decides
+    with pytest.raises(SegmentDuplicate, match="segmento já recebido"):
+        submit(svc, conn, sid, 3, part=1)
+    assert len(rdb.list_segments(conn, sid)) == 1
+    assert sorted(svc.recordings_dir.iterdir()) == files_before
 
 
 def test_silent_segment_is_analysed_as_no_words(tmp_path: Path) -> None:

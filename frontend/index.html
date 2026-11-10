@@ -14,7 +14,7 @@
       /></a>
       <nav aria-label="Main navigation">
         <a href="#game">Game</a><a href="#drills">Drills</a
-        ><a href="#library">Library</a>
+        ><a href="#library">Library</a><a href="#rehearsal" lang="pt-BR">Ensaio</a>
       </nav>
       <span class="local-note"><span class="dot"></span> Local workspace</span>
       <label class="language-picker" for="language-select">
@@ -348,6 +348,34 @@
             <button id="game-again" type="button" class="primary">Play another scene</button>
           </div>
         </div>
+      </section>
+      <section id="rehearsal" class="rehearsal" hidden lang="pt-BR" aria-labelledby="rehearsal-title">
+        <header class="rehearsal-header">
+          <h1 id="rehearsal-title">Ensaio</h1>
+          <span id="rehearsal-progress" class="rehearsal-progress"></span>
+          <span id="rehearsal-clock" class="rehearsal-clock" aria-label="Tempo gravado">0:00</span>
+        </header>
+        <div id="rehearsal-setup" class="rehearsal-setup" hidden>
+          <button id="rehearsal-start" type="button" class="primary">Começar</button>
+        </div>
+        <div id="rehearsal-take" class="rehearsal-take" hidden>
+          <article id="rehearsal-script" class="rehearsal-script"></article>
+          <div class="rehearsal-deck-pane">
+            <iframe id="rehearsal-deck" tabindex="-1" title="Apresentação" hidden></iframe>
+            <span class="rehearsal-paused" aria-hidden="true">Pausado</span>
+            <p id="rehearsal-deck-note" class="rehearsal-note" hidden></p>
+          </div>
+        </div>
+        <div id="rehearsal-controls" class="rehearsal-controls">
+          <button id="rehearsal-finish" type="button" hidden>Encerrar</button>
+          <button id="rehearsal-retry" type="button" hidden>Tentar de novo</button>
+          <p class="rehearsal-keys">
+            <kbd>Espaço</kbd> começar / pausar / retomar · <kbd>→</kbd> próximo slide ·
+            <kbd>Esc</kbd> duas vezes: encerrar
+          </p>
+        </div>
+        <p id="rehearsal-status" class="rehearsal-status" role="status" aria-live="polite"></p>
+        <div id="rehearsal-report" class="rehearsal-report" hidden></div>
       </section>
     </main>
     <footer>

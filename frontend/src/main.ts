@@ -32,6 +32,7 @@ import { renderReading } from "./reading";
 import { renderPronunciation, renderSpeaking } from "./speaking";
 import { getTrends, renderTrends } from "./trends";
 import { initGame } from "./game";
+import { initRehearsal } from "./rehearsal";
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -44,6 +45,7 @@ const analysisEl = el("analysis");
 const languageSelect = el<HTMLSelectElement>("language-select");
 const recorder = new PcmRecorder();
 const game = initGame(() => language);
+const rehearsal = initRehearsal();
 let mode: DrillMode = "read_aloud";
 let language: Language = (localStorage.getItem("loquor-language") as Language) || "en";
 let phase: "idle" | "prep" | "access" | "recording" | "processing" = "idle";
@@ -262,6 +264,7 @@ const MODE_LABELS: Record<Mode, string> = {
 
 function showDashboard(): void {
   game.hide();
+  rehearsal.hide();
   el("practice").hidden = false;
   el("library").hidden = false;
   el("session-page").hidden = true;
@@ -350,10 +353,19 @@ function handleLocation(): void {
   const report = hash.match(/^#report=(\d+)$/);
   if (hash === "" || hash === "#" || hash === "#game" || report) {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
+    rehearsal.hide();
     game.show(report ? Number(report[1]) : undefined);
     return;
   }
+  const rehearsalReport = hash.match(/^#rehearsal-report=(\d+)$/);
+  if (hash === "#rehearsal" || rehearsalReport) {
+    for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
+    game.hide();
+    rehearsal.show(rehearsalReport ? Number(rehearsalReport[1]) : undefined);
+    return;
+  }
   game.hide();
+  rehearsal.hide();
   const match = hash.match(/^#session=(\d+)$/);
   if (match)
     void openSession(Number(match[1])).catch(() => {

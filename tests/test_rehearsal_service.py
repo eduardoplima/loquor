@@ -55,9 +55,11 @@ class RaisingTranscriber:
 
 class CountingTranscriber(FakeTranscriber):
     calls = 0
+    language: str | None = None
 
     def transcribe(self, wav_path: Path, language: str = "en") -> Any:
         self.calls += 1
+        self.language = language
         return super().transcribe(wav_path, language)
 
 
@@ -128,7 +130,8 @@ def test_start_without_script_path_raises_script_unavailable(tmp_path: Path) -> 
 
 def test_submit_segment_stores_wav_intervals_and_queues_analysis(tmp_path: Path) -> None:
     q = ManualAnalysisQueue()
-    svc, conn, _ = make(tmp_path, queue=q)
+    tr = CountingTranscriber()
+    svc, conn, _ = make(tmp_path, queue=q, transcriber=tr)
     sid = svc.start(conn, 250)
     receipt = submit(svc, conn, sid, 2)
     assert receipt.slide_n == 2 and receipt.part == 1
@@ -145,6 +148,7 @@ def test_submit_segment_stores_wav_intervals_and_queues_analysis(tmp_path: Path)
     assert seg.analysis_status == "done"
     assert seg.asr_words_json is not None and "hello" in seg.asr_words_json
     assert isinstance(json.loads(seg.nuclei_json or "null"), list)
+    assert tr.calls == 1 and tr.language == "pt"
 
 
 def test_parts_are_stored_as_sent(tmp_path: Path) -> None:
@@ -245,9 +249,8 @@ def test_finish_queues_feedback_after_segments_and_stores_result(tmp_path: Path)
     assert s is not None and s.feedback_status == "done"
     assert json.loads(s.feedback_json or "{}")["overall"]["strengths"] == ["bom"]
     req = fb.requests[0]
-    assert len(req.slides) == 4
+    assert len(req.slides) == 1  # finished early: slides after the last recorded one are out
     assert req.slides[0].status == "spoken" and req.slides[0].transcript == "hello world"
-    assert req.slides[1].status == "skipped"
 
 
 def test_feedback_unavailable_is_recorded(tmp_path: Path) -> None:

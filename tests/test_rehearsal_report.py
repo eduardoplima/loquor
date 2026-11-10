@@ -97,3 +97,21 @@ def test_session_summary() -> None:
     assert s["total_target_s"] == 20
     assert s["slides_recorded"] == 2
     assert s["status"] == "recording"
+
+
+def test_slide_without_segments_has_status_none() -> None:
+    r = build_report(session(), segments()[:2], lambda sid: IVS[sid], 250)
+    s2 = r.slides[1]
+    assert s2.analysis_status == "none"
+    assert s2.metrics.recorded is False and s2.metrics.skipped is False
+    assert s2.segments == []
+
+
+def test_slides_expose_their_segments_with_status() -> None:
+    r = build_report(session(), segments(), lambda sid: IVS[sid], 250)
+    d = json.loads(json.dumps(report_json(r)))
+    assert d["slides"][0]["segments"] == [
+        {"id": 1, "part": 0, "analysis_status": "done"},
+        {"id": 2, "part": 1, "analysis_status": "done"},
+    ]
+    assert d["slides"][1]["segments"] == [{"id": 3, "part": 0, "analysis_status": "pending"}]

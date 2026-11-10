@@ -75,6 +75,11 @@ def test_request_text_lists_every_slide_with_times_and_statuses() -> None:
     )
 
 
+def test_request_text_marks_an_unrecorded_slide() -> None:
+    request = FeedbackRequest([FeedbackSlide(2, "B", 10, 0.0, "x", None, "unrecorded")])
+    assert feedback_request_text(request).endswith("TRANSCRIÇÃO:\n(sem gravação)")
+
+
 def test_request_text_rounds_seconds_to_nearest() -> None:
     request = FeedbackRequest([FeedbackSlide(1, "A", 59, 59.6, "x", "y", "spoken")])
     assert "(planejado 0:59, falado 1:00)" in feedback_request_text(request)
@@ -93,7 +98,10 @@ def test_system_prompt_is_portuguese_and_warns_about_asr_artefacts() -> None:
     prompt = system_prompt()
     assert "ensaio" in prompt and "roteiro" in prompt.lower()
     assert "[UM]" in prompt and '"ou"' in prompt
-    for word in ("completa", "parcial", "omitida", "(pulado)", "(sem fala)", "transcrição falhou"):
+    for word in (
+        "completa", "parcial", "omitida", "(pulado)", "(sem fala)", "transcrição falhou",
+        "(sem gravação)",
+    ):
         assert word in prompt
 
 
@@ -217,7 +225,7 @@ def _segment(
     )
 
 
-def test_build_request_marks_skipped_no_speech_and_failed_slides() -> None:
+def test_build_request_marks_unrecorded_no_speech_and_failed_slides() -> None:
     script = parse_script(FIXTURE.read_text(encoding="utf-8"))
     segments = [
         _segment(1, 1, 31_000, ["bom", "dia", "a", "todos"]),
@@ -228,10 +236,35 @@ def test_build_request_marks_skipped_no_speech_and_failed_slides() -> None:
     statuses = {s.n: (s.status, s.transcript, s.actual_s) for s in request.slides}
     assert statuses == {
         1: ("spoken", "bom dia a todos", 31.0),
-        2: ("skipped", None, 0.0),
+        2: ("unrecorded", None, 0.0),
         3: ("no_speech", "", 10.0),
         4: ("failed", "", 5.0),
     }
     first = request.slides[0]
     assert (first.title, first.target_s) == ("Capa", 30)
     assert first.script_text.startswith("Bom dia a todos.")
+
+
+def test_build_request_marks_a_short_silent_slide_as_skipped() -> None:
+    script = parse_script(FIXTURE.read_text(encoding="utf-8"))
+    segments = [_segment(1, 1, 1_000, []), _segment(2, 2, 5_000, ["ok"])]
+    request = build_feedback_request(script, segments)
+    assert [s.status for s in request.slides] == ["skipped", "spoken"]
+
+
+def test_build_request_drops_slides_after_an_early_finish() -> None:
+    script = parse_script(FIXTURE.read_text(encoding="utf-8"))
+    segments = [_segment(1, 1, 31_000, ["bom"]), _segment(2, 2, 5_000, ["começo"])]
+    request = build_feedback_request(script, segments)
+    assert [s.n for s in request.slides] == [1, 2]
+
+
+def test_build_request_marks_a_gap_before_the_last_recorded_slide() -> None:
+    script = parse_script(FIXTURE.read_text(encoding="utf-8"))
+    segments = [_segment(1, 1, 31_000, ["bom"]), _segment(2, 3, 5_000, ["corpo"])]
+    request = build_feedback_request(script, segments)
+    assert [(s.n, s.status) for s in request.slides] == [
+        (1, "spoken"), (2, "unrecorded"), (3, "spoken"),
+    ]
+    assert "S2 — Divisor" in feedback_request_text(request)
+    assert "(sem gravação)" in feedback_request_text(request)

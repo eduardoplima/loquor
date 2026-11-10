@@ -83,7 +83,26 @@ def parse_script(text: str) -> Script:
         Checkpoint(int(m.group(1)), int(m.group(2)) * 60 + int(m.group(3)))
         for m in _CHECKPOINT.finditer(head)
     ]
+    _validate(slides, checkpoints)
     return Script(title, slides, checkpoints, sum(s.target_s for s in slides))
+
+
+def _validate(slides: list[ScriptSlide], checkpoints: list[Checkpoint]) -> None:
+    """Segments are stored by slide number and the client counts slides 1..N: any other
+    numbering would file each recording under the wrong block."""
+    for expected, slide in enumerate(slides, start=1):
+        if slide.n != expected:
+            raise ScriptError(
+                f"os slides devem ser numerados S1, S2, … em ordem: esperado S{expected},"
+                f" encontrado S{slide.n}"
+            )
+        if slide.target_s <= 0:
+            raise ScriptError(f"S{slide.n} tem tempo planejado zero")
+    for cp in checkpoints:
+        if not 1 <= cp.slide_n <= len(slides):
+            raise ScriptError(
+                f"checkpoint em S{cp.slide_n}, mas o roteiro tem {len(slides)} slides"
+            )
 
 
 def script_to_json(script: Script) -> str:

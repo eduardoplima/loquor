@@ -26,6 +26,9 @@ class FeedbackFailed(Exception):
     """The provider ran and gave no usable answer."""
 
 
+SlideFeedbackStatus = Literal["spoken", "no_speech", "skipped", "failed", "unrecorded"]
+
+
 @dataclass(frozen=True)
 class FeedbackSlide:
     n: int
@@ -34,7 +37,7 @@ class FeedbackSlide:
     actual_s: float
     script_text: str
     transcript: str | None
-    status: Literal["spoken", "no_speech", "skipped", "failed"]
+    status: SlideFeedbackStatus
 
 
 @dataclass(frozen=True)
@@ -88,15 +91,22 @@ def feedback_to_json(f: Feedback) -> str:
 
 
 def build_feedback_request(script: Script, segments: list[Segment]) -> FeedbackRequest:
+    """Every slide up to the last one recorded. Slides after it were never reached (the take
+    ended early) and are left out; a slide before it with no segment lost its upload and is
+    marked unrecorded, never skipped."""
     by_slide: dict[int, list[Segment]] = {}
     for seg in segments:
         by_slide.setdefault(seg.slide_n, []).append(seg)
+    last_recorded = max(by_slide, default=0)
     slides: list[FeedbackSlide] = []
     for slide in script.slides:
+        if slide.n > last_recorded:
+            break
         parts = by_slide.get(slide.n, [])
+        status: SlideFeedbackStatus
         if not parts:
             actual_s, transcript = 0.0, None
-            status: Literal["spoken", "no_speech", "skipped", "failed"] = "skipped"
+            status = "unrecorded"
         else:
             total_ms = sum(p.duration_ms for p in parts)
             words = [
@@ -128,7 +138,12 @@ def build_feedback_request(script: Script, segments: list[Segment]) -> FeedbackR
     return FeedbackRequest(slides)
 
 
-_STATUS_TEXT = {"no_speech": "(sem fala)", "skipped": "(pulado)", "failed": "(transcrição falhou)"}
+_STATUS_TEXT = {
+    "no_speech": "(sem fala)",
+    "skipped": "(pulado)",
+    "failed": "(transcrição falhou)",
+    "unrecorded": "(sem gravação)",
+}
 
 _SYSTEM_PROMPT = """Você é um orientador que acompanha o ensaio de uma defesa de dissertação. \
 Responda diretamente com o JSON pedido e nada mais. Não use ferramentas, não leia nem escreva \
@@ -155,8 +170,11 @@ Em cada slide, coverage é "completa" quando todos os pontos do slide foram dito
 quando só alguns foram, e "omitida" quando o slide foi pulado ou nada dele foi dito. Slides \
 marcados (pulado) ou (sem fala) são "omitida", com missed_points e digressions vazios. Slide cuja \
 transcrição é (transcrição falhou) não se julga: coverage "omitida", missed_points e \
-digressions vazios, e a note diz que a transcrição falhou e o slide não pôde ser avaliado. Em \
-overall, liste pontos fortes, problemas e no máximo três sugestões para o próximo ensaio.
+digressions vazios, e a note diz que a transcrição falhou e o slide não pôde ser avaliado. \
+Slide marcado (sem gravação) também não se julga: o áudio dele se perdeu, o que não quer dizer \
+que foi pulado; coverage "omitida", missed_points e digressions vazios, e a note diz que o \
+slide não foi gravado. Em overall, liste pontos fortes, problemas e no máximo três sugestões \
+para o próximo ensaio.
 
 Responda em português."""
 

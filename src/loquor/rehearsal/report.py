@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal
 
 from loquor.game.worker import words_from_json
 from loquor.models import Interval
@@ -27,14 +27,25 @@ from loquor.rehearsal.metrics import (
 )
 from loquor.rehearsal.script import script_from_json
 
+# A slide with no segment at all has nothing to analyse: "none", not "done".
+SlideStatus = AnalysisStatus | Literal["none"]
+
+
+@dataclass(frozen=True)
+class SegmentRef:
+    id: int
+    part: int
+    analysis_status: AnalysisStatus
+
 
 @dataclass(frozen=True)
 class SlideReport:
     metrics: SlideMetrics
     title: str
     transcript: str | None
-    analysis_status: AnalysisStatus
+    analysis_status: SlideStatus
     timeline: list[Interval]  # all parts concatenated, offset by earlier parts' durations
+    segments: list[SegmentRef]
 
 
 @dataclass(frozen=True)
@@ -95,8 +106,9 @@ def build_report(
                 metrics=metrics,
                 title=slide.title,
                 transcript=" ".join(texts) if metrics.analysed else None,
-                analysis_status=_slide_status(segs) if segs else "done",
+                analysis_status=_slide_status(segs) if segs else "none",
                 timeline=timeline,
+                segments=[SegmentRef(s.id, s.part, s.analysis_status) for s in segs],
             )
         )
     metrics_list = [s.metrics for s in slide_reports]

@@ -56,8 +56,9 @@ class SlideMetrics:
     long_pauses: list[Interval]
     leading_silence_ms: int
     trailing_silence_ms: int
-    skipped: bool
+    skipped: bool  # recorded, under SKIPPED_MAX_MS in all, and no speech: passed over
     analysed: bool
+    recorded: bool  # False when the slide has no part at all (never reached, or lost)
     speech_ms: int = 0
     window_ms: int = 0  # summed trimmed speaking window, the denominator of pauses.per_minute
 
@@ -173,8 +174,9 @@ def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int)
         long_pauses=long_pauses,
         leading_silence_ms=leading,
         trailing_silence_ms=trailing,
-        skipped=not parts or (duration_ms < SKIPPED_MAX_MS and speech_ms == 0),
+        skipped=bool(parts) and duration_ms < SKIPPED_MAX_MS and speech_ms == 0,
         analysed=analysed,
+        recorded=bool(parts),
         speech_ms=speech_ms,
         window_ms=window_ms,
     )

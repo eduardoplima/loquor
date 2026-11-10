@@ -64,7 +64,13 @@ def test_long_pauses_are_offset_by_earlier_parts() -> None:
 def test_slide_under_two_seconds_without_speech_is_skipped() -> None:
     assert slide_metrics(slide(), [part(1500, [S(0, 1500)])], 250).skipped
     assert not slide_metrics(slide(), [part(1500, [P(0, 1500)])], 250).skipped
-    assert slide_metrics(slide(target_s=30), [], 250).skipped
+
+
+def test_slide_without_parts_is_unrecorded_not_skipped() -> None:
+    m = slide_metrics(slide(target_s=30), [], 250)
+    assert m.recorded is False
+    assert m.skipped is False
+    assert slide_metrics(slide(), [part(1500, [S(0, 1500)])], 250).recorded is True
 
 
 def test_unanalysed_slide_has_no_word_metrics_but_has_time() -> None:

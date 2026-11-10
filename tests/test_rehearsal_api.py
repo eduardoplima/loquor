@@ -77,6 +77,17 @@ def test_script_endpoint_returns_parsed_blocks(tmp_path: Path) -> None:
     assert "checkpoints" in body and body["total_target_s"] > 0
 
 
+def test_script_with_a_numbering_gap_is_a_404_with_the_reason(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        path = tmp_path / "roteiro.md"
+        path.write_text(path.read_text("utf-8").replace("## S2 —", "## S7 —"), "utf-8")
+        r = client.get("/api/rehearsal/script")
+        started = client.post("/api/rehearsal/sessions", json={})
+    assert r.status_code == 404
+    assert "Roteiro inválido" in r.json()["detail"] and "S7" in r.json()["detail"]
+    assert started.status_code == 404
+
+
 def test_script_endpoint_404_when_unconfigured(tmp_path: Path) -> None:
     with make_client(tmp_path, script=False) as client:
         r = client.get("/api/rehearsal/script")

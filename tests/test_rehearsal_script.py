@@ -62,6 +62,39 @@ def test_no_blocks_raises_script_error() -> None:
         parse_script("# x\n")
 
 
+def _blocks(*headers: str, preamble: str = "# T\n") -> str:
+    return preamble + "\n".join(f"{h}\n\"texto\"\n" for h in headers)
+
+
+def test_valid_inline_script_parses() -> None:
+    s = parse_script(_blocks("## S1 — A · ⏱ 0:10", "## S2 — B · ⏱ 0:20"))
+    assert [x.n for x in s.slides] == [1, 2]
+
+
+def test_non_contiguous_slide_numbers_raise_script_error() -> None:
+    text = _blocks("## S1 — A · ⏱ 0:10", "## S2 — B · ⏱ 0:10", "## S4 — D · ⏱ 0:10")
+    with pytest.raises(ScriptError, match="S3"):
+        parse_script(text)
+
+
+def test_out_of_order_slide_numbers_raise_script_error() -> None:
+    with pytest.raises(ScriptError):
+        parse_script(_blocks("## S2 — B · ⏱ 0:10", "## S1 — A · ⏱ 0:10"))
+
+
+def test_zero_target_raises_script_error() -> None:
+    with pytest.raises(ScriptError, match="S2"):
+        parse_script(_blocks("## S1 — A · ⏱ 0:10", "## S2 — B · ⏱ 0:00"))
+
+
+def test_checkpoint_on_missing_slide_raises_script_error() -> None:
+    text = _blocks(
+        *(f"## S{n} — X · ⏱ 0:10" for n in range(1, 5)), preamble="# T\nS9 ≈ 1:00\n"
+    )
+    with pytest.raises(ScriptError, match="S9"):
+        parse_script(text)
+
+
 def test_json_round_trip() -> None:
     s = _script()
     assert script_from_json(script_to_json(s)) == s

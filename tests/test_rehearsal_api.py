@@ -1,3 +1,4 @@
+import inspect
 import json
 import sqlite3
 from pathlib import Path
@@ -175,3 +176,20 @@ def test_sessions_list_has_totals(tmp_path: Path) -> None:
     assert abandoned == {"id": sid, "status": "abandoned"}
     assert rows[0]["id"] == sid
     assert rows[0]["slides_recorded"] == 1 and rows[0]["total_target_s"] > 0
+
+
+def test_segments_route_runs_on_the_threadpool(tmp_path: Path) -> None:
+    app = make_client(tmp_path).app
+    routes = [
+        route
+        for included in app.routes  # type: ignore[attr-defined]
+        if hasattr(included, "original_router")
+        for route in included.original_router.routes
+    ]
+    endpoints = [
+        route.endpoint
+        for route in routes
+        if getattr(route, "path", None) == "/api/rehearsal/sessions/{session_id}/segments"
+    ]
+    assert len(endpoints) == 1
+    assert not inspect.iscoroutinefunction(endpoints[0])

@@ -93,7 +93,7 @@ def test_system_prompt_is_portuguese_and_warns_about_asr_artefacts() -> None:
     prompt = system_prompt()
     assert "ensaio" in prompt and "roteiro" in prompt.lower()
     assert "[UM]" in prompt and '"ou"' in prompt
-    for word in ("completa", "parcial", "omitida", "(pulado)", "(sem fala)"):
+    for word in ("completa", "parcial", "omitida", "(pulado)", "(sem fala)", "transcrição falhou"):
         assert word in prompt
 
 

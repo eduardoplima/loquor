@@ -72,7 +72,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return {"id": session_id, "script": asdict(script_from_json(session.script_json))}
 
     @router.post("/sessions/{session_id}/segments", status_code=201)
-    async def submit_segment(
+    def submit_segment(
         session_id: int,
         conn: RehearsalConn,
         audio: Annotated[UploadFile, File()],
@@ -86,7 +86,7 @@ def build_router(service: RehearsalService) -> APIRouter:
             raise HTTPException(status_code=422, detail=f"invalid metadata: {error}") from error
         if not isinstance(capture, dict):
             raise HTTPException(status_code=422, detail="capture_meta must be a JSON object")
-        data = await audio.read()
+        data = audio.file.read()
         try:
             receipt = service.submit_segment(
                 conn,

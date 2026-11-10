@@ -19,6 +19,13 @@ Anthropic) or the Codex CLI (`LOQUOR_GM=codex`, text goes to OpenAI). Both are a
 harnesses: they must only ever run in an empty directory, Claude with `--tools ""` and Codex
 with the read-only sandbox, never in this repo. Ask before adding any other hosted dependency.
 
+The rehearsal view (`#rehearsal`, "Ensaio") is a fourth view for practising the owner's
+dissertation defense in pt-BR against a script and a reveal.js deck. It has its own
+`rehearsal.db` and routes and shares no axis or table with the three modes. Cadence metrics
+are language-independent only (no pause location, no repairs). Discourse feedback goes
+through the same `claude -p` recipe (shared `claude_cli`), sending script and transcript
+text. Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
+
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
 boring, readable, tested code over clever code.
 
@@ -97,6 +104,8 @@ These have bitten before. Check against them on every relevant change.
    browsers do not always comply.
 7. **No copyrighted test material.** Do not scrape or embed ETS or other publishers'
    passages and prompts. Self-written and public-domain content only.
+8. **CrisperWhisper on Portuguese** inserts spurious short words ('ou', 'e', 'o') after nasal
+   endings and tags a spoken 'um' as `[UM]`; never count those as fillers.
 
 ## Conventions
 
@@ -119,6 +128,7 @@ uv run uvicorn loquor.main:app --reload      # backend dev server (port 8000)
 LOQUOR_GM=scripted uv run uvicorn loquor.main:app --reload   # same, with the canned game master
 LOQUOR_GM=claude uv run uvicorn loquor.main:app --reload     # same, narrated by Claude sonnet via `claude -p` (~4 s/reply)
 LOQUOR_GM=codex uv run uvicorn loquor.main:app --reload      # same, narrated via the Codex CLI (~7 s/reply)
+LOQUOR_REHEARSAL_SCRIPT=path/to/roteiro.md LOQUOR_REHEARSAL_DECK=path/to/deck uv run uvicorn loquor.main:app --reload   # same, with the rehearsal view (pt-BR; LOQUOR_REHEARSAL_FEEDBACK='' to keep text local)
 cd frontend && npm run dev                   # frontend dev server (proxies /api)
 uv run pytest                                # backend tests
 cd frontend && npm test                      # frontend unit tests
@@ -147,6 +157,7 @@ milestones, detailed in the design doc:
 - **G6** — Pooled dialogue metrics, response latency, report, dialogue trends. *Done.*
 - **G7** — Frontend game view and phase machine. Audio only during play. *Done.*
 - **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation. *Done.*
+- **R1** — Rehearsal view: per-slide capture, pt cadence metrics, claude -p discourse feedback. *Done.*
 
 ## Maintaining this file
 

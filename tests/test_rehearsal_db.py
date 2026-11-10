@@ -156,3 +156,13 @@ def test_connect_idempotent(tmp_path: Path) -> None:
     c1.close()
     c2 = rdb.connect(path)
     assert rdb.get_session(c2, sid) is not None
+
+
+def test_sessions_with_pending_feedback(conn: sqlite3.Connection) -> None:
+    a, b, c = _session(conn), _session(conn), _session(conn)
+    for s in (a, b):
+        rdb.set_session_status(conn, s, "finished")
+        rdb.set_feedback(conn, s, "pending")
+    rdb.set_feedback(conn, b, "done", feedback_json="{}")
+    rdb.set_feedback(conn, c, "pending")
+    assert rdb.sessions_with_pending_feedback(conn) == [a]

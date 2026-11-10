@@ -155,9 +155,7 @@ class RehearsalService:
                     {"settings": capture_settings, "verification": verification.__dict__}
                 ),
             )
-        # replace_intervals opens its own transaction, so it cannot nest in the one above.
-        # The analysis job is queued only after both writes, so it never sees half a segment.
-        db.replace_intervals(conn, segment_id, intervals)
+            db.insert_intervals(conn, segment_id, intervals)
         self._enqueue_analysis(segment_id)
         return SegmentReceipt(segment_id, slide_n, part, norm.duration_ms, verification)
 
@@ -178,11 +176,11 @@ class RehearsalService:
             db.set_segment_analysis(conn, segment_id, "running")
             try:
                 wav = Path(segment.wav_path)
-                speech_ms = sum(
-                    i.end_ms - i.start_ms
-                    for i in db.get_intervals(conn, segment_id)
-                    if i.kind == "speech"
-                )
+                intervals = db.get_intervals(conn, segment_id)
+                if not intervals:
+                    # Never read a missing row set as silence: that would hide real speech.
+                    raise ValueError("segment has no intervals")
+                speech_ms = sum(i.end_ms - i.start_ms for i in intervals if i.kind == "speech")
                 words = (
                     transcribe_words(self.get_transcriber(), wav, LANGUAGE)
                     if speech_ms >= MIN_SPEECH_MS
@@ -233,6 +231,9 @@ class RehearsalService:
 
     def _queue_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:
         db.set_feedback(conn, session_id, "pending", model=self.feedback.name)
+        self._enqueue_feedback(session_id)
+
+    def _enqueue_feedback(self, session_id: int) -> None:
         self.queue.submit(lambda: self.request_feedback(session_id))
 
     def request_feedback(self, session_id: int) -> None:
@@ -277,4 +278,7 @@ class RehearsalService:
         ids = db.unfinished_segment_ids(conn)
         for segment_id in ids:
             self._enqueue_analysis(segment_id)
-        return len(ids)
+        sessions = db.sessions_with_pending_feedback(conn)
+        for session_id in sessions:
+            self._enqueue_feedback(session_id)
+        return len(ids) + len(sessions)

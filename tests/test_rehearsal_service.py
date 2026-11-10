@@ -254,3 +254,44 @@ def test_requeue_unfinished_resubmits_pending_segments(tmp_path: Path) -> None:
     assert svc.requeue_unfinished(conn) == 2
     q.drain()
     assert rdb.unfinished_segment_ids(conn) == []
+
+
+def test_segment_and_intervals_are_written_atomically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(rdb, "insert_intervals", boom)
+    with pytest.raises(RuntimeError):
+        submit(svc, conn, sid)
+    assert rdb.list_segments(conn, sid) == []
+
+
+def test_segment_without_intervals_is_failed_not_silent(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    svc, conn, _ = make(tmp_path, queue=q)
+    sid = svc.start(conn, 250)
+    r = submit(svc, conn, sid)
+    conn.execute("DELETE FROM rehearsal_intervals WHERE segment_id = ?", (r.segment_id,))
+    q.drain()
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None
+    assert seg.analysis_status == "failed"
+    assert seg.analysis_error is not None and "no intervals" in seg.analysis_error
+
+
+def test_requeue_unfinished_resubmits_pending_feedback(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    svc, conn, fb = make(tmp_path, queue=q)
+    sid = svc.start(conn, 250)
+    svc.finish(conn, sid)
+    q.jobs.clear()
+    assert svc.requeue_unfinished(conn) == 1
+    q.drain()
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.feedback_status == "done"
+    assert len(fb.requests) == 1

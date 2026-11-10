@@ -274,14 +274,19 @@ def set_segment_analysis(
     )
 
 
+def insert_intervals(conn: sqlite3.Connection, segment_id: int, intervals: list[Interval]) -> None:
+    """Plain inserts, no transaction of its own: for callers already inside one."""
+    conn.executemany(
+        "INSERT INTO rehearsal_intervals (segment_id, kind, start_ms, end_ms)"
+        " VALUES (?, ?, ?, ?)",
+        [(segment_id, i.kind, i.start_ms, i.end_ms) for i in intervals],
+    )
+
+
 def replace_intervals(conn: sqlite3.Connection, segment_id: int, intervals: list[Interval]) -> None:
     with transaction(conn):
         conn.execute("DELETE FROM rehearsal_intervals WHERE segment_id = ?", (segment_id,))
-        conn.executemany(
-            "INSERT INTO rehearsal_intervals (segment_id, kind, start_ms, end_ms)"
-            " VALUES (?, ?, ?, ?)",
-            [(segment_id, i.kind, i.start_ms, i.end_ms) for i in intervals],
-        )
+        insert_intervals(conn, segment_id, intervals)
 
 
 def get_intervals(conn: sqlite3.Connection, segment_id: int) -> list[Interval]:
@@ -297,5 +302,13 @@ def unfinished_segment_ids(conn: sqlite3.Connection) -> list[int]:
     rows = conn.execute(
         "SELECT id FROM rehearsal_segments WHERE analysis_status IN ('pending', 'running')"
         " ORDER BY id"
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def sessions_with_pending_feedback(conn: sqlite3.Connection) -> list[int]:
+    rows = conn.execute(
+        "SELECT id FROM rehearsal_sessions"
+        " WHERE status = 'finished' AND feedback_status = 'pending' ORDER BY id"
     ).fetchall()
     return [r["id"] for r in rows]

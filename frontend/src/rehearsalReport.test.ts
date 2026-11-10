@@ -1,0 +1,158 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import type { RehearsalReport, SlideReport } from "./rehearsalApi";
+import {
+  checkpointsHtml,
+  feedbackHtml,
+  formatClock,
+  formatDelta,
+  slidesHtml,
+  totalsHtml,
+} from "./rehearsalReport";
+
+// timelineHtml localises its legend through i18n, which reads the document language.
+beforeAll(() => {
+  (globalThis as { document?: unknown }).document = { documentElement: { lang: "en" } };
+});
+
+const pauses = { count: 2, total_ms: 3000, mean_ms: 1500, max_ms: 2500, per_minute: 3.5, histogram: [] };
+
+function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["metrics"]> = {}): SlideReport {
+  return {
+    title: "Introdução",
+    transcript: "olá a todos",
+    analysis_status: "done",
+    timeline: [
+      { kind: "speech", start_ms: 0, end_ms: 4000 },
+      { kind: "silence", start_ms: 4000, end_ms: 6500 },
+    ],
+    metrics: {
+      n: 1, target_s: 60, actual_s: 70, delta_s: 10, words_scripted: 100, words_spoken: 95,
+      wpm_total: 118, wpm_speaking: 130, spoken_ratio: 0.9, phonation_ratio: 0.7,
+      articulation_nuclei_per_s: 4, pauses, long_pauses: [{ kind: "silence", start_ms: 65000, end_ms: 67500 }],
+      leading_silence_ms: 500, trailing_silence_ms: 1000, skipped: false, analysed: true,
+      speech_ms: 4000, window_ms: 6500, ...metrics,
+    },
+    ...over,
+  };
+}
+
+function report(over: Partial<RehearsalReport> = {}): RehearsalReport {
+  return {
+    session_id: 1, started_at: "2026-11-09T10:00:00", finished_at: null, status: "finished",
+    threshold_ms: 250, analysis_pending: 0, slides: [slide()],
+    checkpoints: [
+      { slide_n: 5, planned_s: 300, actual_s: 380, delta_s: 80 },
+      { slide_n: 10, planned_s: 600, actual_s: 520, delta_s: -80 },
+      { slide_n: 15, planned_s: 900, actual_s: 910, delta_s: 10 },
+    ],
+    totals: {
+      target_s: 2035, actual_s: 760, delta_s: 12, words_scripted: 300, words_spoken: 280,
+      wpm_total: 118, phonation_ratio: 0.71, pauses,
+      crutch_words: { né: 3, tipo: 1 }, crutch_caveat: "Contagem aproximada.",
+    },
+    feedback_status: "none", feedback: null, feedback_error: null, feedback_model: null,
+    ...over,
+  };
+}
+
+describe("clock formatting", () => {
+  it("formats m:ss", () => {
+    expect(formatClock(85)).toBe("1:25");
+    expect(formatClock(59.6)).toBe("1:00");
+  });
+  it("shows the delta sign", () => {
+    expect(formatDelta(12)).toBe("+0:12");
+    expect(formatDelta(-12)).toBe("−0:12");
+    expect(formatDelta(0)).toBe("0:00");
+  });
+});
+
+describe("totalsHtml", () => {
+  it("shows time, pace, phonation, pauses and crutch words", () => {
+    const h = totalsHtml(report());
+    expect(h).toContain("12:40 de 33:55 (+0:12)");
+    expect(h).toContain("ritmo 118 ppm, alvo 120");
+    expect(h).toContain("fonação 71 %");
+    expect(h).toContain("280/300");
+    expect(h).toContain("né ×3, tipo ×1");
+    expect(h).toContain("Contagem aproximada.");
+  });
+  it("renders null as a dash and omits empty crutch words", () => {
+    const r = report();
+    r.totals.wpm_total = null;
+    r.totals.phonation_ratio = null;
+    r.totals.crutch_words = {};
+    const h = totalsHtml(r);
+    expect(h).toContain("ritmo — ppm");
+    expect(h).toContain("fonação —");
+    expect(h).not.toContain("Contagem aproximada.");
+  });
+});
+
+describe("checkpointsHtml", () => {
+  it("marks late and early rows beyond 60 s", () => {
+    const h = checkpointsHtml(report());
+    expect(h).toMatch(/class="late"[^]*?\+1:20/);
+    expect(h).toMatch(/class="early"[^]*?−1:20/);
+    expect(h.match(/class="late"/g)).toHaveLength(1);
+    expect(h.match(/class="early"/g)).toHaveLength(1);
+  });
+});
+
+describe("slidesHtml", () => {
+  it("shows a row with timeline, transition silence, long pauses and transcript", () => {
+    const h = slidesHtml(report());
+    expect(h).toContain("S1");
+    expect(h).toContain("Introdução");
+    expect(h).toContain("1,5 s");
+    expect(h).toContain("1:05–1:08");
+    expect(h).toContain("<details");
+    expect(h).toContain("olá a todos");
+    expect(h).toContain("timeline");
+  });
+  it("says pulado for skipped slides", () => {
+    expect(slidesHtml(report({ slides: [slide({}, { skipped: true })] }))).toContain("pulado");
+  });
+  it("says sem transcrição for failed analysis and analisando for pending", () => {
+    expect(slidesHtml(report({ slides: [slide({ analysis_status: "failed", transcript: null })] }))).toContain(
+      "sem transcrição",
+    );
+    expect(slidesHtml(report({ slides: [slide({ analysis_status: "running" })] }))).toContain("analisando…");
+  });
+});
+
+describe("feedbackHtml", () => {
+  it("pending", () => {
+    expect(feedbackHtml(report({ feedback_status: "pending" }))).toContain("Aguardando parecer…");
+  });
+  it("unavailable and failed carry the error and a retry button", () => {
+    for (const s of ["unavailable", "failed"] as const) {
+      const h = feedbackHtml(report({ feedback_status: s, feedback_error: "sem <rede>" }));
+      expect(h).toContain("sem &lt;rede&gt;");
+      expect(h).toContain('id="rehearsal-feedback-retry"');
+      expect(h).toContain("Tentar de novo");
+    }
+  });
+  it("none", () => {
+    expect(feedbackHtml(report())).toContain("Parecer desativado.");
+  });
+  it("done renders lists and coverage badges", () => {
+    const h = feedbackHtml(
+      report({
+        feedback_status: "done",
+        feedback: {
+          overall: { strengths: ["clara"], issues: ["longa"], suggestions: ["cortar"] },
+          slides: [
+            { n: 1, coverage: "completa", missed_points: [], digressions: [], note: "ok" },
+            { n: 2, coverage: "parcial", missed_points: ["ponto A"], digressions: ["desvio B"], note: "n2" },
+            { n: 3, coverage: "omitida", missed_points: [], digressions: [], note: "n3" },
+          ],
+        },
+      }),
+    );
+    for (const c of ["completa", "parcial", "omitida"])
+      expect(h).toContain(`<span class="coverage coverage-${c}">${c}</span>`);
+    for (const w of ["Pontos fortes", "Problemas", "Sugestões", "clara", "longa", "cortar", "ponto A", "desvio B"])
+      expect(h).toContain(w);
+  });
+});

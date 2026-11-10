@@ -9,10 +9,16 @@ import {
   abandonRehearsal,
   createRehearsal,
   finishRehearsal,
+  getRehearsalReport,
   getScript,
+  listRehearsals,
+  retryFeedback,
   uploadSegment,
+  type RehearsalReport,
+  type RehearsalSummary,
   type Script,
 } from "./rehearsalApi";
+import { formatClock as clockS, renderRehearsalReport } from "./rehearsalReport";
 import {
   initialRehearsalState,
   transition,
@@ -32,6 +38,21 @@ export interface RehearsalViewHandle {
   show(reportId?: number): void;
   hide(): void;
   isBusy(): boolean;
+}
+
+const REPORT_POLL_MS = 2000;
+const STATUS_PT = { recording: "em andamento", finished: "concluído", abandoned: "abandonado" } as const;
+
+/** `2026-11-09T10:05:00` -> `09/11 10:05`. */
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function sessionRowHtml(r: RehearsalSummary, totalSlides: number | null): string {
+  const slides = totalSlides === null ? `${r.slides_recorded}` : `${r.slides_recorded}/${totalSlides}`;
+  return `<li><a href="#rehearsal-report=${r.id}">${shortDate(r.started_at)} · ${STATUS_PT[r.status]} · ${slides} slides · ${clockS(r.total_actual_s)} de ${clockS(r.total_target_s)}</a></li>`;
 }
 
 const now = () => Math.round(performance.now());
@@ -62,6 +83,13 @@ export function initRehearsal(): RehearsalViewHandle {
   const retryBtn = el<HTMLButtonElement>("rehearsal-retry");
   const controlsEl = el("rehearsal-controls");
   const reportEl = el("rehearsal-report");
+  const summaryEl = document.createElement("p");
+  summaryEl.id = "rehearsal-summary";
+  summaryEl.className = "muted";
+  const sessionsEl = document.createElement("ul");
+  sessionsEl.id = "rehearsal-sessions";
+  sessionsEl.className = "rehearsal-sessions";
+  setupEl.append(summaryEl, sessionsEl);
 
   const recorder = new PcmRecorder();
   let state: RehearsalState = initialRehearsalState;
@@ -78,6 +106,8 @@ export function initRehearsal(): RehearsalViewHandle {
   let starting = false;
   let completing = false;
   let viewingReport = false;
+  let pollTimer: number | undefined;
+  let reportRun = 0; // bumped to drop a stale report fetch or poll
 
   // Elapsed recording time: the sum of closed stretches plus the open one.
   let elapsedMs = 0;
@@ -216,6 +246,58 @@ export function initRehearsal(): RehearsalViewHandle {
     driveDeck(Math.max(state.slide, 1));
   });
 
+  // --- report and sessions list ------------------------------------------------------------
+
+  function stopPolling(): void {
+    window.clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+
+  /** Fetches and renders the report; keeps polling while analysis or feedback is pending. */
+  async function showReport(id: number, run: number): Promise<void> {
+    stopPolling();
+    let report: RehearsalReport;
+    try {
+      report = await getRehearsalReport(id);
+    } catch (error) {
+      if (run !== reportRun) return;
+      say(`Relatório indisponível: ${message(error)}`, true);
+      return;
+    }
+    if (run !== reportRun) return;
+    say("");
+    renderRehearsalReport(reportEl, report, {
+      retryFeedback: () => {
+        void retryFeedback(id)
+          .then(() => showReport(id, run))
+          .catch((error) => {
+            if (run === reportRun) say(`Não foi possível tentar de novo: ${message(error)}`, true);
+          });
+      },
+    });
+    if (report.analysis_pending > 0 || report.feedback_status === "pending")
+      pollTimer = window.setTimeout(() => void showReport(id, run), REPORT_POLL_MS);
+  }
+
+  function renderSummary(): void {
+    summaryEl.textContent = script
+      ? `${script.slides.length} slides · ⏱ ${clockS(script.total_target_s)} · ${script.checkpoints.length} checkpoints`
+      : "";
+  }
+
+  async function refreshSessions(): Promise<void> {
+    const run = generation;
+    try {
+      const rows = await listRehearsals();
+      if (run !== generation) return;
+      sessionsEl.innerHTML = rows.length
+        ? rows.map((r) => sessionRowHtml(r, script ? script.slides.length : null)).join("")
+        : "<li>Nenhum ensaio ainda.</li>";
+    } catch {
+      if (run === generation) sessionsEl.innerHTML = "<li>Não foi possível listar os ensaios.</li>";
+    }
+  }
+
   // --- loading -----------------------------------------------------------------------------
 
   async function load(): Promise<void> {
@@ -240,6 +322,8 @@ export function initRehearsal(): RehearsalViewHandle {
     } finally {
       loading = false;
     }
+    renderSummary();
+    void refreshSessions();
     dispatch({ type: "LOADED", totalSlides: script.slides.length });
     showSlide(1);
     void setupDeck(run);
@@ -483,6 +567,7 @@ export function initRehearsal(): RehearsalViewHandle {
   /** Back to a blank view; an unfinished session is abandoned. */
   function reset(): void {
     generation += 1;
+    stopPolling();
     const { phase } = state;
     if ((phase === "recording" || phase === "paused") && sessionId !== null)
       void abandonRehearsal(sessionId).catch(() => {});
@@ -591,18 +676,27 @@ export function initRehearsal(): RehearsalViewHandle {
         uploadText = "";
         captureText = "";
         say("");
-        reportEl.innerHTML = "<p>Relatório em construção.</p>";
+        reportRun += 1;
+        reportEl.innerHTML = "";
         render();
+        void showReport(reportId, reportRun);
         return;
       }
       viewingReport = false;
+      stopPolling();
+      reportRun += 1;
       if (state.phase === "done" || state.phase === "error") reset();
       render();
       if (state.phase === "idle") void load();
-      else if (state.phase === "ready") void acquireMic(generation);
+      else if (state.phase === "ready") {
+        void refreshSessions();
+        void acquireMic(generation);
+      }
     },
     hide() {
       section.hidden = true;
+      stopPolling();
+      reportRun += 1;
       if (state.phase === "finishing") {
         // Let the upload and finish complete; if they already failed, stop listening.
         if (!completing) releaseCapture();

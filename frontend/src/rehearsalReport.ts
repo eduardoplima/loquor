@@ -52,9 +52,19 @@ export function checkpointsHtml(report: RehearsalReport): string {
     <tbody>${rows}</tbody></table>`;
 }
 
+/** One button per failed segment: its analysis can be queued again. */
+function reanalyzeButtons(s: SlideReport): string {
+  return s.segments
+    .filter((seg) => seg.analysis_status === "failed")
+    .map((seg) => `<button class="rehearsal-reanalyze" type="button" data-segment="${seg.id}">Reprocessar</button>`)
+    .join(" ");
+}
+
 function statusText(s: SlideReport): string {
+  // No segment at all (never reached, or its upload was lost) is not the same as passing over it.
+  if (s.analysis_status === "none") return "não gravado";
   if (s.metrics.skipped) return "pulado";
-  if (s.analysis_status === "failed") return "sem transcrição";
+  if (s.analysis_status === "failed") return `sem transcrição ${reanalyzeButtons(s)}`;
   if (s.analysis_status === "pending" || s.analysis_status === "running") return "analisando…";
   return "";
 }
@@ -69,7 +79,7 @@ function slideRow(s: SlideReport, thresholdMs: number): string {
   const timeline = s.timeline.length
     ? timelineHtml({ duration_ms: duration, threshold_ms: thresholdMs, intervals: s.timeline, pause_locations: [] })
     : "";
-  const transition = (m.leading_silence_ms + m.trailing_silence_ms) / 1000;
+  const edges = (m.leading_silence_ms + m.trailing_silence_ms) / 1000; // this slide's own edges
   const longPauses = m.long_pauses.length
     ? `<tr class="long-pauses"><td></td><td colspan="8">Pausas longas: ${m.long_pauses
         .map((p) => `${offset(p.start_ms)}–${offset(p.end_ms)}`)
@@ -83,7 +93,7 @@ function slideRow(s: SlideReport, thresholdMs: number): string {
     <td>${formatClock(m.actual_s)} / ${formatClock(m.target_s)}</td><td>${formatDelta(m.delta_s)}</td>
     <td>${num(m.wpm_total)}</td>
     <td>${m.pauses.count}${m.pauses.max_ms === null ? "" : ` (máx ${num(m.pauses.max_ms / 1000, 1)} s)`}</td>
-    <td>${num(transition, 1)} s</td>
+    <td>${num(edges, 1)} s</td>
     <td class="tl-cell">${timeline}</td>
     <td>${statusText(s)}</td></tr>${longPauses}${transcript}`;
 }
@@ -91,7 +101,7 @@ function slideRow(s: SlideReport, thresholdMs: number): string {
 export function slidesHtml(report: RehearsalReport): string {
   if (!report.slides.length) return "";
   return `<h3>Slides</h3><table class="slides">
-    <thead><tr><th>#</th><th>Título</th><th>Real / planejado</th><th>Desvio</th><th>ppm</th><th>Pausas</th><th>Silêncio de transição</th><th>Linha do tempo</th><th></th></tr></thead>
+    <thead><tr><th>#</th><th>Título</th><th>Real / planejado</th><th>Desvio</th><th>ppm</th><th>Pausas</th><th>Silêncio nas bordas</th><th>Linha do tempo</th><th></th></tr></thead>
     <tbody>${report.slides.map((s) => slideRow(s, report.threshold_ms)).join("")}</tbody></table>`;
 }
 
@@ -137,10 +147,16 @@ export function feedbackHtml(report: RehearsalReport): string {
 export function renderRehearsalReport(
   container: HTMLElement,
   report: RehearsalReport,
-  actions: { retryFeedback: () => void },
+  actions: { retryFeedback: () => void; reanalyze: (segmentId: number) => void },
 ): void {
   container.innerHTML = [totalsHtml(report), checkpointsHtml(report), slidesHtml(report), feedbackHtml(report)].join("");
   container.querySelector("#rehearsal-feedback-retry")?.addEventListener("click", actions.retryFeedback);
+  for (const button of container.querySelectorAll<HTMLButtonElement>(".rehearsal-reanalyze")) {
+    button.addEventListener("click", () => {
+      button.disabled = true; // one request per click; the re-render brings a fresh button
+      actions.reanalyze(Number(button.dataset.segment));
+    });
+  }
 }
 
 const STATUS_PT = { recording: "em andamento", finished: "concluído", abandoned: "abandonado" } as const;

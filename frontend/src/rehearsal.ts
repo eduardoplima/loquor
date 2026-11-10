@@ -11,7 +11,9 @@ import {
   finishRehearsal,
   getRehearsalReport,
   getScript,
+  isRetryableUpload,
   listRehearsals,
+  reanalyzeSegment,
   retryFeedback,
   uploadSegment,
   type RehearsalReport,
@@ -40,6 +42,7 @@ export interface RehearsalViewHandle {
 }
 
 const REPORT_POLL_MS = 2000;
+const REPORT_MAX_FAILURES = 10; // consecutive failed polls before giving up
 const now = () => Math.round(performance.now());
 
 function message(error: unknown): string {
@@ -88,6 +91,7 @@ export function initRehearsal(): RehearsalViewHandle {
   let viewingReport = false;
   let pollTimer: number | undefined;
   let reportRun = 0; // bumped to drop a stale report fetch or poll
+  let reportFailures = 0; // consecutive failed fetches of the report on screen
 
   // Elapsed recording time: the sum of closed stretches plus the open one.
   let elapsedMs = 0;
@@ -233,7 +237,9 @@ export function initRehearsal(): RehearsalViewHandle {
     pollTimer = undefined;
   }
 
-  /** Fetches and renders the report; keeps polling while analysis or feedback is pending. */
+  /** Fetches and renders the report; keeps polling while analysis or feedback is pending.
+   * A failed fetch leaves the last report on screen and tries again, up to a limit; a 4xx
+   * (no such session) would only repeat, so it stops at once. */
   async function showReport(id: number, run: number): Promise<void> {
     stopPolling();
     let report: RehearsalReport;
@@ -241,10 +247,14 @@ export function initRehearsal(): RehearsalViewHandle {
       report = await getRehearsalReport(id);
     } catch (error) {
       if (run !== reportRun) return;
-      say(`Relatório indisponível: ${message(error)}`, true);
+      reportFailures += 1;
+      const retry = isRetryableUpload(error) && reportFailures < REPORT_MAX_FAILURES;
+      say(`Relatório indisponível: ${message(error)}${retry ? " (tentando de novo…)" : ""}`, true);
+      if (retry) pollTimer = window.setTimeout(() => void showReport(id, run), REPORT_POLL_MS);
       return;
     }
     if (run !== reportRun) return;
+    reportFailures = 0;
     say("");
     renderRehearsalReport(reportEl, report, {
       retryFeedback: () => {
@@ -252,6 +262,13 @@ export function initRehearsal(): RehearsalViewHandle {
           .then(() => showReport(id, run))
           .catch((error) => {
             if (run === reportRun) say(`Não foi possível tentar de novo: ${message(error)}`, true);
+          });
+      },
+      reanalyze: (segmentId) => {
+        void reanalyzeSegment(id, segmentId)
+          .then(() => showReport(id, run)) // pending again: the report polls until it is done
+          .catch((error) => {
+            if (run === reportRun) say(`Não foi possível reprocessar: ${message(error)}`, true);
           });
       },
     });
@@ -348,6 +365,7 @@ export function initRehearsal(): RehearsalViewHandle {
   // --- the take ----------------------------------------------------------------------------
 
   function makeQueue(id: number, settings: MediaTrackSettings): UploadQueue {
+    const opts = { isRetryable: isRetryableUpload };
     const q = new UploadQueue(async (item) => {
       const receipt = await uploadSegment(id, item.blob, settings, {
         slide_n: item.slide,
@@ -363,10 +381,11 @@ export function initRehearsal(): RehearsalViewHandle {
           renderStatus();
         }
       }
-    });
-    q.onStatus = (pending, failed) => {
+    }, opts);
+    q.onStatus = (pending, failed, lastError) => {
       if (q !== queue) return;
-      uploadText = [pending > 0 && `enviando ${pending}`, failed > 0 && `falhou ${failed}`]
+      const failedText = lastError ? `falhou ${failed}: ${lastError}` : `falhou ${failed}`;
+      uploadText = [pending > 0 && `enviando ${pending}`, failed > 0 && failedText]
         .filter(Boolean)
         .join(" · ");
       renderStatus();
@@ -403,6 +422,9 @@ export function initRehearsal(): RehearsalViewHandle {
       partStartedMs = now();
       startClock();
       starting = false;
+      // Count slides from the frozen copy the server stored, not the script loaded earlier.
+      dispatch({ type: "RESET" });
+      dispatch({ type: "LOADED", totalSlides: session.script.slides.length });
       dispatch({ type: "START" });
       showSlide(1);
       say("Gravando.");
@@ -544,13 +566,14 @@ export function initRehearsal(): RehearsalViewHandle {
     return request;
   }
 
-  /** Back to a blank view; an unfinished session is abandoned. */
-  function reset(): void {
+  /** Back to a blank view; an unfinished session is abandoned (with `keepalive` when the
+   * page is going away, so the request outlives it). */
+  function reset(keepalive = false): void {
     generation += 1;
     stopPolling();
     const { phase } = state;
     if ((phase === "recording" || phase === "paused") && sessionId !== null)
-      void abandonRehearsal(sessionId).catch(() => {});
+      void abandonRehearsal(sessionId, { keepalive }).catch(() => {});
     if (phase !== "finishing") void recorder.cancel();
     releaseMic();
     window.clearInterval(clockTimer);
@@ -639,8 +662,13 @@ export function initRehearsal(): RehearsalViewHandle {
     }),
   );
   retryBtn.addEventListener("click", blurred(() => void complete()));
+  window.addEventListener("beforeunload", (event) => {
+    if (state.phase !== "recording" && state.phase !== "paused") return;
+    event.preventDefault(); // ask before a reload or close throws the take away
+    event.returnValue = "";
+  });
   window.addEventListener("pagehide", () => {
-    if (state.phase === "recording" || state.phase === "paused") reset();
+    if (state.phase === "recording" || state.phase === "paused") reset(true);
     else releaseMic();
   });
   render();
@@ -657,6 +685,7 @@ export function initRehearsal(): RehearsalViewHandle {
         captureText = "";
         say("");
         reportRun += 1;
+        reportFailures = 0;
         reportEl.innerHTML = "";
         render();
         void showReport(reportId, reportRun);

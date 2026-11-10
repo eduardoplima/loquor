@@ -348,6 +348,12 @@ async function openSession(sessionId: number): Promise<void> {
 
 function handleLocation(): void {
   const hash = window.location.hash;
+  // Leaving the rehearsal mid-take ends it: ask first, and stay if the answer is no.
+  const toRehearsal = hash === "#rehearsal" || /^#rehearsal-report=\d+$/.test(hash);
+  if (!toRehearsal && rehearsal.isBusy() && !confirm("Encerrar o ensaio em andamento?")) {
+    location.hash = "#rehearsal";
+    return;
+  }
   // The game is the landing view; the drills live behind #drills (and #practice, #library
   // for existing links and tests).
   const report = hash.match(/^#report=(\d+)$/);

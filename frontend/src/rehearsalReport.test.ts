@@ -27,6 +27,7 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
     title: "Introdução",
     transcript: "olá a todos",
     analysis_status: "done",
+    segments: [{ id: 11, part: 1, analysis_status: "done" }],
     timeline: [
       { kind: "speech", start_ms: 0, end_ms: 4000 },
       { kind: "silence", start_ms: 4000, end_ms: 6500 },
@@ -35,7 +36,7 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
       n: 1, target_s: 60, actual_s: 70, delta_s: 10, words_scripted: 100, words_spoken: 95,
       wpm_total: 118, wpm_speaking: 130, spoken_ratio: 0.9, phonation_ratio: 0.7,
       articulation_nuclei_per_s: 4, pauses, long_pauses: [{ kind: "silence", start_ms: 65000, end_ms: 67500 }],
-      leading_silence_ms: 500, trailing_silence_ms: 1000, skipped: false, analysed: true,
+      leading_silence_ms: 500, trailing_silence_ms: 1000, skipped: false, analysed: true, recorded: true,
       speech_ms: 4000, window_ms: 6500, ...metrics,
     },
     ...over,
@@ -116,8 +117,49 @@ describe("slidesHtml", () => {
     expect(h).toContain("olá a todos");
     expect(h).toContain("timeline");
   });
+  it("labels the edge silence column as such", () => {
+    const h = slidesHtml(report());
+    expect(h).toContain("Silêncio nas bordas");
+    expect(h).not.toContain("transição");
+  });
   it("says pulado for skipped slides", () => {
     expect(slidesHtml(report({ slides: [slide({}, { skipped: true })] }))).toContain("pulado");
+  });
+  it("says não gravado for a slide with no segment, never pulado", () => {
+    const h = slidesHtml(
+      report({
+        slides: [
+          slide(
+            { analysis_status: "none", segments: [], timeline: [], transcript: null },
+            { recorded: false, skipped: false, analysed: false },
+          ),
+        ],
+      }),
+    );
+    expect(h).toContain("não gravado");
+    expect(h).not.toContain("pulado");
+  });
+  it("offers Reprocessar for each failed segment only", () => {
+    const h = slidesHtml(
+      report({
+        slides: [
+          slide({
+            analysis_status: "failed",
+            transcript: null,
+            segments: [
+              { id: 21, part: 1, analysis_status: "failed" },
+              { id: 22, part: 2, analysis_status: "done" },
+              { id: 23, part: 3, analysis_status: "failed" },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(h).toContain("sem transcrição");
+    expect(h).toContain('<button class="rehearsal-reanalyze" type="button" data-segment="21">Reprocessar</button>');
+    expect(h).toContain('data-segment="23"');
+    expect(h).not.toContain('data-segment="22"');
+    expect(slidesHtml(report())).not.toContain("rehearsal-reanalyze");
   });
   it("says sem transcrição for failed analysis and analisando for pending", () => {
     expect(slidesHtml(report({ slides: [slide({ analysis_status: "failed", transcript: null })] }))).toContain(
@@ -210,6 +252,8 @@ describe("sessionRowHtml", () => {
 });
 
 describe("renderRehearsalReport", () => {
+  const noop = () => {};
+
   it("wires the retry button to the action", () => {
     let handler: (() => void) | undefined;
     let selected = "";
@@ -219,16 +263,48 @@ describe("renderRehearsalReport", () => {
         selected = sel;
         return { addEventListener: (_: string, fn: () => void) => (handler = fn) };
       },
+      querySelectorAll: () => [],
     };
     let calls = 0;
     renderRehearsalReport(
       container as unknown as HTMLElement,
       report({ feedback_status: "failed", feedback_error: "x" }),
-      { retryFeedback: () => calls++ },
+      { retryFeedback: () => calls++, reanalyze: noop },
     );
     expect(container.innerHTML).toContain("rehearsal-feedback-retry");
     expect(selected).toBe("#rehearsal-feedback-retry");
     handler?.();
     expect(calls).toBe(1);
+  });
+
+  it("wires each Reprocessar button to reanalyze its segment, once", () => {
+    let selectedAll = "";
+    const buttons = [21, 23].map((id) => {
+      const button = {
+        dataset: { segment: String(id) },
+        disabled: false,
+        handler: undefined as (() => void) | undefined,
+        addEventListener: (_: string, fn: () => void) => (button.handler = fn),
+      };
+      return button;
+    });
+    const container = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll(sel: string) {
+        selectedAll = sel;
+        return buttons;
+      },
+    };
+    const asked: number[] = [];
+    renderRehearsalReport(container as unknown as HTMLElement, report(), {
+      retryFeedback: noop,
+      reanalyze: (id) => asked.push(id),
+    });
+    expect(selectedAll).toBe(".rehearsal-reanalyze");
+    buttons[1].handler?.();
+    buttons[0].handler?.();
+    expect(asked).toEqual([23, 21]);
+    expect(buttons.every((b) => b.disabled)).toBe(true);
   });
 });

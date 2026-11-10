@@ -21,6 +21,7 @@ function slideReport(n: number, title: string, skipped: boolean) {
     title,
     transcript: skipped ? null : "bom dia a todos",
     analysis_status: "done",
+    segments: [{ id: n, part: 1, analysis_status: "done" }], // a skipped slide was still recorded
     timeline: skipped ? [] : [{ kind: "speech", start_ms: 0, end_ms: 4000 }],
     metrics: {
       n, target_s: 30, actual_s: skipped ? 0 : 28, delta_s: skipped ? -30 : -2,
@@ -28,7 +29,7 @@ function slideReport(n: number, title: string, skipped: boolean) {
       wpm_total: skipped ? null : 110, wpm_speaking: skipped ? null : 125,
       spoken_ratio: skipped ? null : 0.9, phonation_ratio: skipped ? null : 0.8,
       articulation_nuclei_per_s: skipped ? null : 4, pauses, long_pauses: [],
-      leading_silence_ms: 0, trailing_silence_ms: 0, skipped, analysed: !skipped,
+      leading_silence_ms: 0, trailing_silence_ms: 0, skipped, analysed: !skipped, recorded: true,
       speech_ms: skipped ? 0 : 4000, window_ms: skipped ? 0 : 4000,
     },
   };
@@ -209,6 +210,37 @@ test("the deck follows the slide", async ({ page }) => {
   await expect.poll(() => deckTitle(page)).toBe("slide [0,0]");
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => deckTitle(page)).toBe("slide [1,0]");
+});
+
+test("Reprocessar queues a failed segment again and the report catches up", async ({ page }) => {
+  const seen = await mock(page);
+  let reanalyzed = false;
+  const failedSlide = {
+    ...slideReport(1, "Abertura", false),
+    transcript: null,
+    analysis_status: "failed",
+    segments: [{ id: 41, part: 1, analysis_status: "failed" }],
+  };
+  await page.route("**/api/rehearsal/sessions/9/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    seen.calls.push(`${route.request().method()} ${path}`);
+    const json = (data: unknown) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    if (path.endsWith("/segments/41/reanalyze")) {
+      reanalyzed = true;
+      return json({ segment_id: 41, analysis_status: "pending" });
+    }
+    if (path.endsWith("/report"))
+      return json(reanalyzed ? report : { ...report, slides: [failedSlide, ...report.slides.slice(1)] });
+    return route.fallback();
+  });
+  await page.goto("/#rehearsal-report=9");
+  const button = page.locator('#rehearsal-report .rehearsal-reanalyze[data-segment="41"]');
+  await expect(button).toHaveText("Reprocessar");
+  await button.click();
+  await expect(button).toHaveCount(0);
+  await expect(page.locator("#rehearsal-report")).not.toContainText("sem transcrição");
+  expect(seen.calls).toContain("POST /api/rehearsal/sessions/9/segments/41/reanalyze");
 });
 
 async function deckTitle(page: Page): Promise<string | undefined> {

@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isDuplicateSegment, uploadSegment } from "./rehearsalApi";
+import {
+  RehearsalError,
+  abandonRehearsal,
+  finishRehearsal,
+  isAlreadyFinished,
+  isDuplicateSegment,
+  isRetryableUpload,
+  reanalyzeSegment,
+  uploadSegment,
+} from "./rehearsalApi";
 
 const meta = { slide_n: 3, part: 2, client_started_ms: 10, client_ended_ms: 20 };
 
@@ -39,5 +48,66 @@ describe("uploadSegment", () => {
   it("still fails on any other conflict", async () => {
     vi.stubGlobal("fetch", reply(409, { detail: "A sessão não está gravando." }));
     await expect(uploadSegment(1, new Blob([]), {}, meta)).rejects.toThrow("não está gravando");
+  });
+});
+
+describe("isAlreadyFinished", () => {
+  it("is a 409 saying the session is no longer recording", () => {
+    expect(isAlreadyFinished(409, "A sessão não está gravando.")).toBe(true);
+    expect(isAlreadyFinished(409, "segmento já recebido")).toBe(false);
+    expect(isAlreadyFinished(404, "A sessão não está gravando.")).toBe(false);
+  });
+});
+
+describe("finishRehearsal", () => {
+  it("treats a finish of an already finished session as success", async () => {
+    vi.stubGlobal("fetch", reply(409, { detail: "A sessão não está gravando." }));
+    await expect(finishRehearsal(1)).resolves.toBeUndefined();
+  });
+
+  it("still fails on other errors", async () => {
+    vi.stubGlobal("fetch", reply(404, { detail: "session 1" }));
+    await expect(finishRehearsal(1)).rejects.toThrow("session 1");
+  });
+});
+
+describe("abandonRehearsal", () => {
+  it("can send with keepalive, for a page that is going away", async () => {
+    const fetch = reply(200, { id: 1, status: "abandoned" });
+    vi.stubGlobal("fetch", fetch);
+    await abandonRehearsal(1, { keepalive: true });
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/rehearsal/sessions/1/abandon");
+    expect(init.keepalive).toBe(true);
+  });
+});
+
+describe("reanalyzeSegment", () => {
+  it("posts to the segment's reanalyze route", async () => {
+    const fetch = reply(200, { segment_id: 5, analysis_status: "pending" });
+    vi.stubGlobal("fetch", fetch);
+    await reanalyzeSegment(2, 5);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/rehearsal/sessions/2/segments/5/reanalyze");
+    expect(init.method).toBe("POST");
+  });
+
+  it("surfaces the server's conflict", async () => {
+    vi.stubGlobal("fetch", reply(409, { detail: "Só um trecho cuja análise falhou pode ser reprocessado." }));
+    await expect(reanalyzeSegment(2, 5)).rejects.toThrow("reprocessado");
+  });
+});
+
+describe("isRetryableUpload", () => {
+  it("does not retry a client error the server will repeat", () => {
+    expect(isRetryableUpload(new RehearsalError(409, "A sessão não está gravando."))).toBe(false);
+    expect(isRetryableUpload(new RehearsalError(422, "invalid metadata"))).toBe(false);
+    expect(isRetryableUpload(new RehearsalError(413, "grande"))).toBe(false);
+  });
+
+  it("retries server errors, timeouts and network failures", () => {
+    expect(isRetryableUpload(new RehearsalError(500, "x"))).toBe(true);
+    expect(isRetryableUpload(new RehearsalError(429, "x"))).toBe(true);
+    expect(isRetryableUpload(new TypeError("Failed to fetch"))).toBe(true);
   });
 });

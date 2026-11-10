@@ -22,6 +22,8 @@ export interface Script {
 export type SessionStatus = "recording" | "finished" | "abandoned";
 export type FeedbackStatus = "none" | "pending" | "done" | "failed" | "unavailable";
 export type AnalysisStatus = "pending" | "running" | "done" | "failed";
+/** A slide's status in the report: "none" when it has no segment at all. */
+export type SlideStatus = AnalysisStatus | "none";
 
 export interface ReportInterval {
   kind: "speech" | "silence";
@@ -47,6 +49,7 @@ export interface SlideMetrics {
   trailing_silence_ms: number;
   skipped: boolean;
   analysed: boolean;
+  recorded: boolean;
   speech_ms: number;
   window_ms: number;
 }
@@ -55,8 +58,9 @@ export interface SlideReport {
   metrics: SlideMetrics;
   title: string;
   transcript: string | null;
-  analysis_status: AnalysisStatus;
+  analysis_status: SlideStatus;
   timeline: ReportInterval[];
+  segments: { id: number; part: number; analysis_status: AnalysisStatus }[];
 }
 
 export interface CheckpointRow {
@@ -171,6 +175,22 @@ export function isDuplicateSegment(status: number, detail: string | undefined): 
   return status === 409 && detail === DUPLICATE_SEGMENT;
 }
 
+/** The server's answer to a finish or abandon of a session that is no longer recording
+ * (`service.finish`). */
+const NOT_RECORDING = "A sessão não está gravando.";
+
+/** A finish whose earlier attempt landed but whose response was lost: already finished. */
+export function isAlreadyFinished(status: number, detail: string | undefined): boolean {
+  return status === 409 && detail === NOT_RECORDING;
+}
+
+/** Whether an upload error is worth another attempt. A 4xx (other than a timeout or rate
+ * limit) is the server refusing this request, and it will refuse it again. */
+export function isRetryableUpload(error: unknown): boolean {
+  if (!(error instanceof RehearsalError)) return true;
+  return error.status >= 500 || error.status === 408 || error.status === 429 || error.status < 400;
+}
+
 /** Uploads one part. Parts are numbered by the client, so a retry that arrives after a later
  * part keeps its place. Resolves to null when the server already had this part. */
 export async function uploadSegment(
@@ -199,12 +219,28 @@ export async function uploadSegment(
   }
 }
 
+/** Closes the session. A resend after a lost response finds it finished: that is success. */
 export async function finishRehearsal(sessionId: number): Promise<void> {
-  await parse(await fetch(`${BASE}/sessions/${sessionId}/finish`, post()));
+  try {
+    await parse(await fetch(`${BASE}/sessions/${sessionId}/finish`, post()));
+  } catch (error) {
+    if (error instanceof RehearsalError && isAlreadyFinished(error.status, error.message)) return;
+    throw error;
+  }
 }
 
-export async function abandonRehearsal(sessionId: number): Promise<void> {
-  await parse(await fetch(`${BASE}/sessions/${sessionId}/abandon`, post()));
+/** `keepalive` lets the request outlive a page that is being closed. */
+export async function abandonRehearsal(
+  sessionId: number,
+  opts: { keepalive?: boolean } = {},
+): Promise<void> {
+  const init = opts.keepalive ? { ...post(), keepalive: true } : post();
+  await parse(await fetch(`${BASE}/sessions/${sessionId}/abandon`, init));
+}
+
+/** Queues a failed segment's analysis again. */
+export async function reanalyzeSegment(sessionId: number, segmentId: number): Promise<void> {
+  await parse(await fetch(`${BASE}/sessions/${sessionId}/segments/${segmentId}/reanalyze`, post()));
 }
 
 export async function retryFeedback(sessionId: number): Promise<void> {

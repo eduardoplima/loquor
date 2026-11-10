@@ -1,5 +1,6 @@
 /** Sequential background uploads for the rehearsal: one segment at a time, in push order,
- * retried a few times before being set aside. Never blocks the caller; `drain()` is the only
+ * retried a few times before being set aside (at once, when `isRetryable` says the error
+ * would only repeat). Never blocks the caller; `drain()` is the only
  * place anything waits. DOM-free so it is testable under Node. */
 
 export interface UploadItem {
@@ -13,11 +14,15 @@ export interface UploadItem {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class UploadQueue {
-  /** Called after every state change with items still to send and items given up on. */
-  onStatus?: (pending: number, failed: number) => void;
+  /** Called after every state change with items still to send, items given up on, and the
+   * message of the most recent failed attempt (null until one fails). */
+  onStatus?: (pending: number, failed: number, lastError: string | null) => void;
 
   private readonly retries: number;
   private readonly delayMs: number;
+  private readonly isRetryable: (error: unknown) => boolean;
+  private lastError: string | null = null;
+  private permanent = new Set<UploadItem>(); // failed for good: drain() does not try again
   private queue: UploadItem[] = []; // head is the item in flight
   private lastChance: UploadItem[] = []; // failed items being retried once more by drain()
   private failed: UploadItem[] = [];
@@ -25,10 +30,11 @@ export class UploadQueue {
 
   constructor(
     private readonly send: (item: UploadItem) => Promise<void>,
-    opts: { retries?: number; delayMs?: number } = {},
+    opts: { retries?: number; delayMs?: number; isRetryable?: (error: unknown) => boolean } = {},
   ) {
     this.retries = opts.retries ?? 3;
     this.delayMs = opts.delayMs ?? 1000;
+    this.isRetryable = opts.isRetryable ?? (() => true);
   }
 
   push(item: UploadItem): void {
@@ -41,8 +47,8 @@ export class UploadQueue {
    * exhausted their retries get one more attempt here before being reported. */
   async drain(): Promise<{ failed: UploadItem[] }> {
     await this.idle();
-    this.lastChance = this.failed;
-    this.failed = [];
+    this.lastChance = this.failed.filter((item) => !this.permanent.has(item));
+    this.failed = this.failed.filter((item) => this.permanent.has(item));
     while (this.lastChance.length > 0) {
       const item = this.lastChance[0];
       const ok = await this.attempt(item, 0);
@@ -74,7 +80,12 @@ export class UploadQueue {
       try {
         await this.send(item);
         return true;
-      } catch {
+      } catch (error) {
+        this.lastError = error instanceof Error && error.message ? error.message : String(error);
+        if (!this.isRetryable(error)) {
+          this.permanent.add(item);
+          return false;
+        }
         if (tries >= retries) return false;
         await sleep(this.delayMs);
       }
@@ -82,6 +93,6 @@ export class UploadQueue {
   }
 
   private status(): void {
-    this.onStatus?.(this.queue.length + this.lastChance.length, this.failed.length);
+    this.onStatus?.(this.queue.length + this.lastChance.length, this.failed.length, this.lastError);
   }
 }

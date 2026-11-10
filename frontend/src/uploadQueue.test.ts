@@ -102,6 +102,36 @@ describe("UploadQueue", () => {
     expect(seen[seen.length - 1]).toEqual([0, 1]);
   });
 
+  it("gives up at once on a non-retryable error, even in drain", async () => {
+    const attempts: string[] = [];
+    const queue = new UploadQueue(
+      async (i) => {
+        attempts.push(label(i));
+        if (i.slide === 1) throw new Error("permanent");
+      },
+      { retries: 3, delayMs: 0, isRetryable: (e) => !(e instanceof Error && e.message === "permanent") },
+    );
+    queue.push(item(1));
+    queue.push(item(2));
+    const { failed } = await queue.drain();
+    expect(failed.map(label)).toEqual(["1.1"]);
+    expect(attempts).toEqual(["1.1", "2.1"]);
+  });
+
+  it("onStatus carries the last error's message", async () => {
+    let last: string | null = null;
+    const queue = new UploadQueue(
+      async () => {
+        throw new Error("A sessão não está gravando.");
+      },
+      { retries: 0, delayMs: 0, isRetryable: () => false },
+    );
+    queue.onStatus = (_pending, _failed, lastError) => (last = lastError);
+    queue.push(item(1));
+    await queue.drain();
+    expect(last).toBe("A sessão não está gravando.");
+  });
+
   it("drain on an empty queue resolves at once", async () => {
     const queue = new UploadQueue(async () => {}, { delayMs: 0 });
     expect(await queue.drain()).toEqual({ failed: [] });

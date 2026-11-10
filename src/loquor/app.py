@@ -45,6 +45,10 @@ from loquor.modeb.clauses import boundary_gaps, classify_pauses
 from loquor.modeb.pipeline import SpokenWord, analyze_speaking
 from loquor.models import DrillMode, Interval, Language
 from loquor.pronunciation.models import AssessmentResult, PronunciationAssessor
+from loquor.rehearsal import db as rehearsal_db
+from loquor.rehearsal.feedback import FeedbackProvider, NoFeedback
+from loquor.rehearsal.routes import build_router as build_rehearsal_router
+from loquor.rehearsal.service import RehearsalService
 from loquor.web import Conn
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
@@ -162,6 +166,9 @@ def create_app(
     speech_queue: AnalysisQueue | None = None,
     game_master: GameMaster | None = None,
     synthesizer: SpeechSynthesizer | None = None,
+    rehearsal_script: Path | None = None,
+    rehearsal_deck: Path | None = None,
+    rehearsal_feedback: FeedbackProvider | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -180,11 +187,13 @@ def create_app(
         speech.shutdown()
         queue.shutdown()  # let queued analysis finish before the database goes away
         app.state.db.close()
+        app.state.rehearsal_db.close()
 
     app = FastAPI(title="loquor", lifespan=lifespan)
     app.state.db = db.connect(data_dir / "loquor.db")
     app.state.recordings_dir = recordings_dir
     app.state.analysis_queue = queue
+    app.state.rehearsal_db = rehearsal_db.connect(data_dir / "rehearsal.db")
     seed_scenarios(app.state.db)
 
     def get_transcriber() -> Transcriber:
@@ -245,6 +254,19 @@ def create_app(
     )
     game.requeue_unfinished(app.state.db)  # turns a previous process left unanalysed
     app.include_router(build_router(game))
+
+    rehearsal_recordings_dir = data_dir / "rehearsal-recordings"
+    rehearsal_recordings_dir.mkdir(exist_ok=True)
+    rehearsal = RehearsalService(
+        db_path=data_dir / "rehearsal.db",
+        recordings_dir=rehearsal_recordings_dir,
+        script_path=rehearsal_script,
+        get_transcriber=get_transcriber,
+        queue=queue,
+        feedback=rehearsal_feedback if rehearsal_feedback is not None else NoFeedback(),
+    )
+    rehearsal.requeue_unfinished(app.state.rehearsal_db)
+    app.include_router(build_rehearsal_router(rehearsal))
 
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:
@@ -677,6 +699,13 @@ def create_app(
             "pause_stats": asdict(stats),
             "intervals": [asdict(i) for i in intervals],
         }
+
+    if rehearsal_deck is not None:
+        app.mount(
+            "/rehearsal-deck",
+            StaticFiles(directory=str(rehearsal_deck), html=True),
+            name="rehearsal-deck",
+        )
 
     if FRONTEND_DIST.is_dir():
         app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

@@ -1,0 +1,177 @@
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import FakeTranscriber
+from fastapi.testclient import TestClient
+
+from loquor.analysis_queue import InlineAnalysisQueue
+from loquor.app import create_app
+from loquor.rehearsal.feedback import Feedback, FeedbackOverall, FeedbackRequest
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SPEECH = (FIXTURES / "speech_gaps.wav").read_bytes()
+GOOD = {
+    "echoCancellation": False,
+    "noiseSuppression": False,
+    "autoGainControl": False,
+    "sampleRate": 48000,
+}
+
+
+class FakeFeedback:
+    name = "fake-feedback"
+
+    def assess(self, request: FeedbackRequest) -> Feedback:
+        return Feedback(FeedbackOverall(["bom"], [], []), [])
+
+
+def make_client(
+    tmp_path: Path, script: bool = True, deck: bool = False, feedback: Any = None
+) -> TestClient:
+    script_path = None
+    if script:
+        script_path = tmp_path / "roteiro.md"
+        script_path.write_text((FIXTURES / "rehearsal_script.md").read_text("utf-8"), "utf-8")
+    deck_path = None
+    if deck:
+        deck_path = tmp_path / "deck"
+        deck_path.mkdir()
+        (deck_path / "index.html").write_text("<html>deck</html>", encoding="utf-8")
+    app = create_app(
+        tmp_path / "data",
+        transcriber=FakeTranscriber(),
+        analysis_queue=InlineAnalysisQueue(),
+        speech_queue=InlineAnalysisQueue(),
+        rehearsal_script=script_path,
+        rehearsal_deck=deck_path,
+        rehearsal_feedback=feedback,
+    )
+    return TestClient(app)
+
+
+def post_segment(
+    client: TestClient, sid: int, slide_n: int, audio: bytes = SPEECH
+) -> Any:
+    return client.post(
+        f"/api/rehearsal/sessions/{sid}/segments",
+        files={"audio": ("a.wav", audio, "audio/wav")},
+        data={
+            "capture_meta": json.dumps(GOOD),
+            "segment_meta": json.dumps(
+                {"slide_n": slide_n, "client_started_ms": 0, "client_ended_ms": 500}
+            ),
+        },
+    )
+
+
+def test_script_endpoint_returns_parsed_blocks(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        body = client.get("/api/rehearsal/script").json()
+    assert body["title"] == "Título do roteiro"
+    assert [s["n"] for s in body["slides"]] == [1, 2, 3, 4]
+    assert {"n", "title", "target_s", "text", "word_count"} <= set(body["slides"][0])
+    assert "checkpoints" in body and body["total_target_s"] > 0
+
+
+def test_script_endpoint_404_when_unconfigured(tmp_path: Path) -> None:
+    with make_client(tmp_path, script=False) as client:
+        r = client.get("/api/rehearsal/script")
+    assert r.status_code == 404
+    assert "LOQUOR_REHEARSAL_SCRIPT" in r.json()["detail"]
+
+
+def test_full_take_through_the_api(tmp_path: Path) -> None:
+    with make_client(tmp_path, feedback=FakeFeedback()) as client:
+        created = client.post("/api/rehearsal/sessions", json={})
+        assert created.status_code == 201
+        sid = created.json()["id"]
+        assert created.json()["script"]["slides"][0]["n"] == 1
+        receipts = [post_segment(client, sid, n) for n in (1, 2, 2)]
+        assert all(r.status_code == 201 for r in receipts)
+        assert [r.json()["part"] for r in receipts] == [1, 1, 2]
+        assert receipts[0].json()["capture_verification"]["ok"] is True
+        assert client.post(f"/api/rehearsal/sessions/{sid}/finish").json() == {
+            "id": sid,
+            "status": "finished",
+        }
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+    assert report["analysis_pending"] == 0
+    assert report["feedback_status"] == "done"
+    expected = (receipts[1].json()["duration_ms"] + receipts[2].json()["duration_ms"]) / 1000
+    assert report["slides"][1]["metrics"]["actual_s"] == pytest.approx(expected)
+
+
+def test_report_threshold_override(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={"pause_threshold_ms": 300}).json()["id"]
+        assert client.get(f"/api/rehearsal/sessions/{sid}/report").json()["threshold_ms"] == 300
+        r = client.get(f"/api/rehearsal/sessions/{sid}/report", params={"threshold_ms": 500})
+        assert r.json()["threshold_ms"] == 500
+        assert client.get("/api/rehearsal/sessions/999/report").status_code == 404
+
+
+def test_report_is_served_while_feedback_is_pending_or_unavailable(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:  # default NoFeedback
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        post_segment(client, sid, 1)
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        r = client.get(f"/api/rehearsal/sessions/{sid}/report")
+        assert r.status_code == 200
+        assert r.json()["feedback_status"] == "unavailable"
+        assert client.post(f"/api/rehearsal/sessions/{sid}/feedback/retry").json() == {
+            "id": sid,
+            "feedback_status": "pending",
+        }
+
+
+def test_segment_conflicts_and_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        assert post_segment(client, sid, 99).status_code == 409
+        assert post_segment(client, 999, 1).status_code == 404
+        bad = client.post(
+            f"/api/rehearsal/sessions/{sid}/segments",
+            files={"audio": ("a.wav", SPEECH, "audio/wav")},
+            data={"capture_meta": json.dumps(GOOD), "segment_meta": "not json"},
+        )
+        assert bad.status_code == 422
+        monkeypatch.setattr("loquor.rehearsal.service.MAX_UPLOAD_BYTES", 10)
+        assert post_segment(client, sid, 1).status_code == 413
+        monkeypatch.undo()
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        assert post_segment(client, sid, 1).status_code == 409
+        assert client.post(f"/api/rehearsal/sessions/{sid}/finish").status_code == 409
+        assert client.post(f"/api/rehearsal/sessions/{sid}/abandon").status_code == 409
+
+
+def test_rehearsal_never_touches_the_drill_database(tmp_path: Path) -> None:
+    with make_client(tmp_path, feedback=FakeFeedback()) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        post_segment(client, sid, 1)
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+    conn = sqlite3.connect(tmp_path / "data" / "loquor.db")
+    try:
+        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM recordings").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_deck_is_served_when_configured(tmp_path: Path) -> None:
+    with make_client(tmp_path, deck=True) as client:
+        r = client.get("/rehearsal-deck/index.html")
+    assert r.status_code == 200 and "deck" in r.text
+
+
+def test_sessions_list_has_totals(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        post_segment(client, sid, 1)
+        abandoned = client.post(f"/api/rehearsal/sessions/{sid}/abandon").json()
+        rows = client.get("/api/rehearsal/sessions").json()
+    assert abandoned == {"id": sid, "status": "abandoned"}
+    assert rows[0]["id"] == sid
+    assert rows[0]["slides_recorded"] == 1 and rows[0]["total_target_s"] > 0

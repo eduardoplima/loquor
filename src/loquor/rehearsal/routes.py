@@ -1,0 +1,160 @@
+"""HTTP for the rehearsal. Reads and writes only the rehearsal database."""
+
+import json
+import sqlite3
+from dataclasses import asdict
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, Field, ValidationError
+
+from loquor.rehearsal import db
+from loquor.rehearsal.report import build_report, report_json, session_summary
+from loquor.rehearsal.script import script_from_json
+from loquor.rehearsal.service import (
+    RehearsalConflict,
+    RehearsalNotFound,
+    RehearsalService,
+    ScriptUnavailable,
+    UploadTooLarge,
+)
+
+DEFAULT_PAUSE_THRESHOLD_MS = 250
+
+
+def _rehearsal_conn(request: Request) -> sqlite3.Connection:
+    conn: sqlite3.Connection = request.app.state.rehearsal_db
+    return conn
+
+
+RehearsalConn = Annotated[sqlite3.Connection, Depends(_rehearsal_conn)]
+
+
+class SessionStart(BaseModel):
+    pause_threshold_ms: int = Field(default=DEFAULT_PAUSE_THRESHOLD_MS, ge=1)
+
+
+class SegmentMeta(BaseModel):
+    slide_n: int = Field(ge=1)
+    client_started_ms: int | None = Field(default=None, ge=0)
+    client_ended_ms: int | None = Field(default=None, ge=0)
+
+
+def _http(error: Exception) -> HTTPException:
+    if isinstance(error, RehearsalConflict):
+        return HTTPException(status_code=409, detail=str(error))
+    if isinstance(error, UploadTooLarge):
+        return HTTPException(status_code=413, detail=str(error))
+    return HTTPException(status_code=404, detail=str(error))  # not found, script unavailable
+
+
+_ERRORS = (RehearsalNotFound, RehearsalConflict, UploadTooLarge, ScriptUnavailable)
+
+
+def build_router(service: RehearsalService) -> APIRouter:
+    router = APIRouter(prefix="/api/rehearsal")
+
+    @router.get("/script")
+    def get_script() -> dict[str, Any]:
+        try:
+            return asdict(service.load_script())
+        except ScriptUnavailable as error:
+            raise _http(error) from error
+
+    @router.post("/sessions", status_code=201)
+    def start_session(body: SessionStart, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            session_id = service.start(conn, body.pause_threshold_ms)
+        except ScriptUnavailable as error:
+            raise _http(error) from error
+        session = db.get_session(conn, session_id)
+        assert session is not None
+        return {"id": session_id, "script": asdict(script_from_json(session.script_json))}
+
+    @router.post("/sessions/{session_id}/segments", status_code=201)
+    async def submit_segment(
+        session_id: int,
+        conn: RehearsalConn,
+        audio: Annotated[UploadFile, File()],
+        capture_meta: Annotated[str, Form()],
+        segment_meta: Annotated[str, Form()],
+    ) -> dict[str, Any]:
+        try:
+            capture = json.loads(capture_meta)
+            meta = SegmentMeta.model_validate_json(segment_meta)
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise HTTPException(status_code=422, detail=f"invalid metadata: {error}") from error
+        if not isinstance(capture, dict):
+            raise HTTPException(status_code=422, detail="capture_meta must be a JSON object")
+        data = await audio.read()
+        try:
+            receipt = service.submit_segment(
+                conn,
+                session_id,
+                data,
+                capture,
+                meta.slide_n,
+                meta.client_started_ms,
+                meta.client_ended_ms,
+            )
+        except _ERRORS as error:
+            raise _http(error) from error
+        return {
+            "segment_id": receipt.segment_id,
+            "slide_n": receipt.slide_n,
+            "part": receipt.part,
+            "duration_ms": receipt.duration_ms,
+            "capture_verification": {
+                "ok": receipt.verification.ok,
+                "problems": receipt.verification.problems,
+            },
+        }
+
+    @router.post("/sessions/{session_id}/finish")
+    def finish(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            service.finish(conn, session_id)
+        except _ERRORS as error:
+            raise _http(error) from error
+        return {"id": session_id, "status": "finished"}
+
+    @router.post("/sessions/{session_id}/abandon")
+    def abandon(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            service.abandon(conn, session_id)
+        except _ERRORS as error:
+            raise _http(error) from error
+        return {"id": session_id, "status": "abandoned"}
+
+    @router.post("/sessions/{session_id}/feedback/retry")
+    def retry_feedback(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            service.retry_feedback(conn, session_id)
+        except _ERRORS as error:
+            raise _http(error) from error
+        return {"id": session_id, "feedback_status": "pending"}
+
+    @router.get("/sessions")
+    def list_sessions(conn: RehearsalConn) -> list[dict[str, Any]]:
+        return [
+            session_summary(s, db.list_segments(conn, s.id)) for s in db.list_sessions(conn)
+        ]
+
+    @router.get("/sessions/{session_id}/report")
+    def get_report(
+        session_id: int,
+        conn: RehearsalConn,
+        threshold_ms: Annotated[int | None, Query(ge=1)] = None,
+    ) -> dict[str, Any]:
+        session = db.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"session {session_id}")
+        report = build_report(
+            session,
+            db.list_segments(conn, session_id),
+            lambda segment_id: db.get_intervals(conn, segment_id),
+            threshold_ms if threshold_ms is not None else session.pause_threshold_ms,
+        )
+        return report_json(report)
+
+    return router

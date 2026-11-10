@@ -224,3 +224,45 @@ def test_duplicate_segment_is_409_and_not_stored(tmp_path: Path) -> None:
         report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
     assert rows[0]["slides_recorded"] == 1
     assert report["slides"][1]["metrics"]["actual_s"] > 0
+
+
+def _fail_segment(client: TestClient, segment_id: int) -> None:
+    conn: sqlite3.Connection = client.app.state.rehearsal_db  # type: ignore[attr-defined]
+    conn.execute(
+        "UPDATE rehearsal_segments SET analysis_status = 'failed' WHERE id = ?", (segment_id,)
+    )
+
+
+def test_reanalyze_route_requeues_a_failed_segment(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg_id = post_segment(client, sid, 1).json()["segment_id"]
+        _fail_segment(client, seg_id)
+        failed = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+        r = client.post(f"/api/rehearsal/sessions/{sid}/segments/{seg_id}/reanalyze")
+        after = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+    assert failed["slides"][0]["segments"] == [
+        {"id": seg_id, "part": 1, "analysis_status": "failed"}
+    ]
+    assert r.status_code == 200
+    assert r.json() == {"segment_id": seg_id, "analysis_status": "pending"}
+    assert after["slides"][0]["analysis_status"] == "done"  # the inline queue ran it
+
+
+def test_reanalyze_route_conflict_when_not_failed(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg_id = post_segment(client, sid, 1).json()["segment_id"]
+        r = client.post(f"/api/rehearsal/sessions/{sid}/segments/{seg_id}/reanalyze")
+    assert r.status_code == 409
+
+
+def test_reanalyze_route_404_for_another_sessions_segment(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        other = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg_id = post_segment(client, sid, 1).json()["segment_id"]
+        _fail_segment(client, seg_id)
+        wrong = client.post(f"/api/rehearsal/sessions/{other}/segments/{seg_id}/reanalyze")
+        missing = client.post(f"/api/rehearsal/sessions/{sid}/segments/999/reanalyze")
+    assert wrong.status_code == 404 and missing.status_code == 404

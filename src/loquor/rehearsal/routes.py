@@ -112,6 +112,14 @@ def build_router(service: RehearsalService) -> APIRouter:
             },
         }
 
+    @router.post("/sessions/{session_id}/segments/{segment_id}/reanalyze")
+    def reanalyze_segment(session_id: int, segment_id: int, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            service.reanalyze_segment(conn, session_id, segment_id)
+        except _ERRORS as error:
+            raise _http(error) from error
+        return {"segment_id": segment_id, "analysis_status": "pending"}
+
     @router.post("/sessions/{session_id}/finish")
     def finish(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
         try:

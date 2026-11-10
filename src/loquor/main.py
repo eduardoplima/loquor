@@ -29,7 +29,6 @@ DATA_DIR = Path(
 )
 
 
-
 def _path_from_env(name: str) -> Path | None:
     value = os.environ.get(name, "")
     return Path(value) if value else None

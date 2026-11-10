@@ -227,12 +227,34 @@ class RehearsalService:
         finally:
             conn.close()
 
+    def reanalyze_segment(self, conn: sqlite3.Connection, session_id: int, segment_id: int) -> None:
+        """Queues a failed segment's analysis again. Only a failed one: a pending or running
+        segment is already on its way, and a done one has nothing to recover."""
+        segment = db.get_segment(conn, segment_id)
+        if segment is None or segment.session_id != session_id:
+            raise RehearsalNotFound(f"segment {segment_id} in session {session_id}")
+        if segment.analysis_status != "failed":
+            raise RehearsalConflict("Só um trecho cuja análise falhou pode ser reprocessado.")
+        db.set_segment_analysis(conn, segment_id, "pending")
+        self._enqueue_analysis(segment_id)
+
     def finish(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)
         if session.status != "recording":
             raise RehearsalConflict("A sessão não está gravando.")
-        db.set_session_status(conn, session_id, "finished")
-        self._queue_feedback(conn, session_id)
+        # Asked before the transaction: the check may run `claude auth status`.
+        check = getattr(self.feedback, "unavailable_reason", None)
+        reason: str | None = check() if callable(check) else None
+        with transaction(conn):
+            db.set_session_status(conn, session_id, "finished")
+            if reason is None:
+                db.set_feedback(conn, session_id, "pending", model=self.feedback.name)
+            else:
+                db.set_feedback(
+                    conn, session_id, "unavailable", error=reason, model=self.feedback.name
+                )
+        if reason is None:
+            self._enqueue_feedback(session_id)
 
     def abandon(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)

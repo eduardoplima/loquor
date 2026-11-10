@@ -1,6 +1,7 @@
 """Discourse feedback: request text, schema, parsing and the Claude-backed provider."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -181,21 +182,45 @@ def test_bad_coverage_value_is_a_failure() -> None:
         parse_feedback(bad)
 
 
-def test_unavailable_cli_marks_feedback_unavailable() -> None:
+def test_unavailable_cli_marks_feedback_unavailable_in_portuguese() -> None:
     claude = FakeClaude(raises=FileNotFoundError())
-    with pytest.raises(FeedbackUnavailable, match="not installed"):
+    with pytest.raises(FeedbackUnavailable, match="^Claude Code não está instalado.$"):
         ClaudeFeedback(runner=claude).assess(_request())
 
 
-def test_cli_failure_marks_feedback_failed() -> None:
+def test_slow_cli_says_the_feedback_took_too_long() -> None:
+    claude = FakeClaude(raises=subprocess.TimeoutExpired(["claude"], 300))
+    with pytest.raises(FeedbackUnavailable, match="^O parecer demorou demais.$"):
+        ClaudeFeedback(runner=claude).assess(_request())
+
+
+def test_unreachable_model_says_claude_did_not_answer() -> None:
+    claude = FakeClaude(returncode=1, stderr="rate limit reached")
+    with pytest.raises(FeedbackUnavailable, match="^Claude Code não respondeu.$"):
+        ClaudeFeedback(runner=claude).assess(_request())
+
+
+def test_cli_failure_marks_feedback_failed_in_portuguese() -> None:
     claude = FakeClaude(stdout="not json")
-    with pytest.raises(FeedbackFailed):
+    with pytest.raises(FeedbackFailed, match="^O parecer falhou.$"):
         ClaudeFeedback(runner=claude).assess(_request())
 
 
 def test_unavailable_reason_delegates_to_the_shared_check() -> None:
     provider = ClaudeFeedback(binary="definitely-not-a-claude-binary", runner=FakeClaude())
-    assert provider.unavailable_reason() == "Claude Code is not installed."
+    assert provider.unavailable_reason() == "Claude Code não está instalado."
+
+
+def test_unavailable_reason_when_signed_out_is_portuguese(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loquor.claude_cli.shutil.which", lambda _: "/usr/bin/claude")
+
+    def signed_out(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, '{"loggedIn": false}', "")
+
+    provider = ClaudeFeedback(runner=signed_out)
+    assert provider.unavailable_reason() == "Claude Code não está autenticado."
 
 
 def test_feedback_from_env_variants() -> None:

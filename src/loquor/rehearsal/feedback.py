@@ -286,6 +286,17 @@ def parse_feedback(raw: dict[str, Any]) -> Feedback:
     )
 
 
+# The report shows these to the owner, in the rehearsal's language. The shared CLI recipe
+# speaks English; its stable messages are matched by value, anything else gets a generic line.
+_CLI_MESSAGES_PT = {
+    claude_cli.NOT_INSTALLED: "Claude Code não está instalado.",
+    claude_cli.NOT_SIGNED_IN: "Claude Code não está autenticado.",
+    claude_cli.TOO_SLOW: "O parecer demorou demais.",
+}
+_UNAVAILABLE_PT = "Claude Code não respondeu."
+_FAILED_PT = "O parecer falhou."
+
+
 class ClaudeFeedback:
     """Feedback from Claude Code's print mode on the owner's subscription login."""
 
@@ -301,7 +312,8 @@ class ClaudeFeedback:
         self.name = f"claude-code:{self.model}"
 
     def unavailable_reason(self) -> str | None:
-        return claude_cli.unavailable_reason(self.binary, self.runner)
+        reason = claude_cli.unavailable_reason(self.binary, self.runner)
+        return None if reason is None else _CLI_MESSAGES_PT.get(reason, _UNAVAILABLE_PT)
 
     def assess(self, request: FeedbackRequest) -> Feedback:
         try:
@@ -316,9 +328,9 @@ class ClaudeFeedback:
                 tmp_prefix="loquor-rehearsal-",
             )
         except CliUnavailable as error:
-            raise FeedbackUnavailable(str(error)) from error
+            raise FeedbackUnavailable(_CLI_MESSAGES_PT.get(str(error), _UNAVAILABLE_PT)) from error
         except CliFailed as error:
-            raise FeedbackFailed(str(error)) from error
+            raise FeedbackFailed(_FAILED_PT) from error
         return parse_feedback(result)
 
 

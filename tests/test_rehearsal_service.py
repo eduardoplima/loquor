@@ -18,6 +18,7 @@ from loquor.rehearsal.script import script_from_json
 from loquor.rehearsal.service import (
     MAX_UPLOAD_BYTES,
     RehearsalConflict,
+    RehearsalNotFound,
     RehearsalService,
     ScriptUnavailable,
     SegmentDuplicate,
@@ -51,6 +52,22 @@ class FakeFeedback:
 class RaisingTranscriber:
     def transcribe(self, wav_path: Path, language: str = "en") -> Any:
         raise RuntimeError("boom")
+
+
+class FlakyTranscriber(FakeTranscriber):
+    """Raises until `broken` is cleared."""
+
+    broken = True
+
+    def transcribe(self, wav_path: Path, language: str = "en") -> Any:
+        if self.broken:
+            raise RuntimeError("boom")
+        return super().transcribe(wav_path, language)
+
+
+class UnavailableFeedback(FakeFeedback):
+    def unavailable_reason(self) -> str | None:
+        return "Claude Code não está instalado."
 
 
 class CountingTranscriber(FakeTranscriber):
@@ -331,3 +348,71 @@ def test_requeue_unfinished_resubmits_pending_feedback(tmp_path: Path) -> None:
     s = rdb.get_session(conn, sid)
     assert s is not None and s.feedback_status == "done"
     assert len(fb.requests) == 1
+
+
+def test_reanalyze_a_failed_segment_queues_it_again(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    tr = FlakyTranscriber()
+    svc, conn, _ = make(tmp_path, queue=q, transcriber=tr)
+    sid = svc.start(conn, 250)
+    r = submit(svc, conn, sid)
+    q.drain()
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None and seg.analysis_status == "failed"
+    tr.broken = False
+    svc.reanalyze_segment(conn, sid, r.segment_id)
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None and seg.analysis_status == "pending"
+    assert len(q.jobs) == 1
+    q.drain()
+    seg = rdb.get_segment(conn, r.segment_id)
+    assert seg is not None and seg.analysis_status == "done" and seg.analysis_error is None
+    assert seg.asr_words_json is not None and "hello" in seg.asr_words_json
+
+
+def test_reanalyze_is_a_conflict_unless_failed(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    r = submit(svc, conn, sid)
+    with pytest.raises(RehearsalConflict):
+        svc.reanalyze_segment(conn, sid, r.segment_id)
+
+
+def test_reanalyze_unknown_or_foreign_segment_is_not_found(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, transcriber=RaisingTranscriber())
+    sid = svc.start(conn, 250)
+    other = svc.start(conn, 250)
+    r = submit(svc, conn, sid)
+    with pytest.raises(RehearsalNotFound):
+        svc.reanalyze_segment(conn, other, r.segment_id)
+    with pytest.raises(RehearsalNotFound):
+        svc.reanalyze_segment(conn, sid, 999)
+
+
+def test_finish_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(rdb, "set_feedback", boom)
+    with pytest.raises(RuntimeError):
+        svc.finish(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.status == "recording" and s.feedback_status == "none"
+
+
+def test_finish_with_an_unavailable_provider_records_it_without_a_job(tmp_path: Path) -> None:
+    q = ManualAnalysisQueue()
+    fb = UnavailableFeedback()
+    svc, conn, _ = make(tmp_path, queue=q, feedback=fb)
+    sid = svc.start(conn, 250)
+    svc.finish(conn, sid)
+    s = rdb.get_session(conn, sid)
+    assert s is not None and s.status == "finished"
+    assert s.feedback_status == "unavailable"
+    assert s.feedback_error == "Claude Code não está instalado."
+    assert s.feedback_model == "fake-feedback"
+    assert q.jobs == []
+    assert fb.requests == []

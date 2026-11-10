@@ -35,6 +35,11 @@ _TRY_LATER_TEXT = re.compile(
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
+# Stable messages, so callers can tell the cases apart (and translate them) by value.
+NOT_INSTALLED = "Claude Code is not installed."
+NOT_SIGNED_IN = "Claude Code is not signed in. Run: claude auth login"
+TOO_SLOW = "Claude Code took too long to answer."
+
 
 class CliUnavailable(Exception):
     """Claude could not be reached or refused for now; trying again later may work."""
@@ -47,14 +52,13 @@ class CliFailed(Exception):
 def unavailable_reason(binary: str = DEFAULT_BINARY, runner: Runner = subprocess.run) -> str | None:
     """Why `claude -p` cannot be used right now, or None when it is installed and signed in."""
     if shutil.which(binary) is None:
-        return "Claude Code is not installed."
-    not_signed_in = "Claude Code is not signed in. Run: claude auth login"
+        return NOT_INSTALLED
     try:
         status = runner([binary, "auth", "status"], capture_output=True, text=True, timeout=10)
         signed_in = status.returncode == 0 and json.loads(status.stdout).get("loggedIn")
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return not_signed_in
-    return None if signed_in is True else not_signed_in
+        return NOT_SIGNED_IN
+    return None if signed_in is True else NOT_SIGNED_IN
 
 
 def run_structured(
@@ -87,9 +91,9 @@ def run_structured(
                 timeout=timeout, cwd=workdir,
             )
         except FileNotFoundError as error:
-            raise CliUnavailable("Claude Code is not installed.") from error
+            raise CliUnavailable(NOT_INSTALLED) from error
         except subprocess.TimeoutExpired as error:
-            raise CliUnavailable("Claude Code took too long to answer.") from error
+            raise CliUnavailable(TOO_SLOW) from error
     # stdout and stderr can echo the request, and the request holds the transcript:
     # classify them, never pass them on.
     if done.returncode != 0:

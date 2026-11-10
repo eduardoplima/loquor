@@ -110,3 +110,13 @@ def test_crutch_counts_normalise_case_and_punctuation() -> None:
         "então": 1,
         "tipo": 2,
     }
+
+
+def test_totals_wpm_uses_analysed_slides_only() -> None:
+    script = Script("t", [slide(1, 60, 60), slide(2, 60, 60)], [], 120)
+    a = slide_metrics(slide(1, 60, 60), [part(60_000, [P(0, 60_000)], 60)], 250)
+    b = slide_metrics(slide(2, 60, 60), [part(60_000, [P(0, 60_000)], 0, analysed=False)], 250)
+    t = totals(script, [a, b], 250, [])
+    assert t.actual_s == 120.0
+    assert t.wpm_total == 60.0
+    assert totals(script, [b], 250, []).wpm_total is None

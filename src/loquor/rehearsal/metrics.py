@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from loquor.asr import TranscriptWord
 from loquor.metrics.acoustic import (
+    DEFAULT_HISTOGRAM_EDGES_MS,
     HistogramBin,
     PauseStats,
     acoustic_articulation_rate,
@@ -57,6 +58,7 @@ class SlideMetrics:
     trailing_silence_ms: int
     skipped: bool
     analysed: bool
+    speech_ms: int = 0
     window_ms: int = 0  # summed trimmed speaking window, the denominator of pauses.per_minute
 
 
@@ -97,10 +99,9 @@ def merge_pause_stats(parts: list[PauseStats], window_ms: int) -> PauseStats:
             for i, b in enumerate(parts[0].histogram)
         ]
     else:
-        histogram = [
-            HistogramBin(lo, hi, 0)
-            for lo, hi in zip((250, 500, 1000, 2000), (500, 1000, 2000, None), strict=True)
-        ]
+        edges = DEFAULT_HISTOGRAM_EDGES_MS
+        his = [*edges[1:], None]
+        histogram = [HistogramBin(lo, hi, 0) for lo, hi in zip(edges, his, strict=True)]
     return PauseStats(
         count=count,
         total_ms=total,
@@ -174,6 +175,7 @@ def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int)
         trailing_silence_ms=trailing,
         skipped=not parts or (duration_ms < SKIPPED_MAX_MS and speech_ms == 0),
         analysed=analysed,
+        speech_ms=speech_ms,
         window_ms=window_ms,
     )
 
@@ -199,17 +201,17 @@ def totals(
     script: Script, slides: list[SlideMetrics], threshold_ms: int, all_words: list[str]
 ) -> Totals:
     actual_s = sum(s.actual_s for s in slides)
-    # Words come from analysed slides only while actual_s covers every slide: simple and
-    # slightly pessimistic while analysis is still running.
+    # Pooled wpm is a ratio of sums over one population: analysed slides' words over their time.
+    analysed_s = sum(s.actual_s for s in slides if s.analysed)
     words_spoken = sum(s.words_spoken for s in slides)
-    speech_ms = sum(s.phonation_ratio * s.actual_s * 1000 for s in slides if s.phonation_ratio)
+    speech_ms = sum(s.speech_ms for s in slides)
     return Totals(
         target_s=script.total_target_s,
         actual_s=actual_s,
         delta_s=actual_s - script.total_target_s,
         words_scripted=sum(s.words_scripted for s in slides),
         words_spoken=words_spoken,
-        wpm_total=words_spoken / (actual_s / 60) if actual_s > 0 else None,
+        wpm_total=words_spoken / (analysed_s / 60) if analysed_s > 0 else None,
         phonation_ratio=speech_ms / (actual_s * 1000) if actual_s > 0 else None,
         pauses=merge_pause_stats([s.pauses for s in slides], sum(s.window_ms for s in slides)),
         crutch_words=crutch_counts(all_words),

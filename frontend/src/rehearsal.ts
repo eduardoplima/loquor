@@ -527,10 +527,12 @@ export function initRehearsal(): RehearsalViewHandle {
   /** Leaves the textarea (it stays on screen): a changed, non-blank text is queued as an edit
    * and becomes the slide's text; a blank one is put back. A text the server would refuse
    * keeps the textarea open and focused, phase `editing`: "refused", and the caller stops.
-   * Safe with no editor open. */
+   * Safe with no editor open, and a no-op outside `paused`/`editing` (nothing is queued once
+   * the take is finishing). */
   function closeEditor(): "closed" | "blank" | "refused" {
     const textarea = editor;
     if (!textarea || !script) return "closed";
+    if (state.phase !== "paused" && state.phase !== "editing") return "closed";
     const slide = script.slides[state.slide - 1];
     const text = textarea.value;
     if (blockBreakingLine(text)) {
@@ -573,6 +575,7 @@ export function initRehearsal(): RehearsalViewHandle {
   function finish(): void {
     if (state.phase === "editing" || state.phase === "paused") {
       if (closeEditor() === "refused") return; // saves first; a refused text stops the finish
+      showSlide(state.slide); // the rendered final text, no live textarea while finishing
     }
     if (state.phase === "recording") cutAndPush();
     if (state.phase !== "recording" && state.phase !== "paused") return;

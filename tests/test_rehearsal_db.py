@@ -314,3 +314,70 @@ def test_scripts_table_with_rows_is_left_alone(tmp_path: Path) -> None:
     assert "AUTOINCREMENT" not in _scripts_sql(conn)
     ws = rdb.get_working_script(conn, "/a.md")
     assert ws is not None and ws.markdown == "# t"
+
+
+def test_edit_without_a_session(conn: sqlite3.Connection) -> None:
+    script_id = rdb.create_working_script(conn, "/a.md", "# t\n")
+    s1, _ = _two_sessions(conn, script_id)
+    _edit(conn, script_id, s1, 2, 1, "b")
+    rid = rdb.insert_edit(
+        conn, script_id=script_id, session_id=None, slide_n=2, part=0, elapsed_ms=0,
+        before_text="b", after_text="c",
+    )
+    assert rid > 0
+    assert rdb.latest_texts(conn, script_id) == {2: "c"}
+    assert [e.after_text for e in rdb.list_edits(conn, s1)] == ["b"]  # review edits are nobody's
+
+
+OLD_EDITS_DDL = """
+CREATE TABLE rehearsal_scripts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_path TEXT NOT NULL UNIQUE,
+    markdown TEXT NOT NULL,
+    seeded_at TEXT NOT NULL
+);
+CREATE TABLE rehearsal_slide_edits (
+    id INTEGER PRIMARY KEY,
+    script_id INTEGER NOT NULL REFERENCES rehearsal_scripts(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES rehearsal_sessions(id) ON DELETE CASCADE,
+    slide_n INTEGER NOT NULL,
+    part INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL,
+    before_text TEXT NOT NULL,
+    after_text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_rehearsal_slide_edits_script ON rehearsal_slide_edits(script_id, slide_n, id);
+"""
+
+
+def test_old_edits_table_is_rebuilt_with_nullable_session(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_SESSIONS_DDL + OLD_EDITS_DDL)
+    raw.execute(
+        "INSERT INTO rehearsal_scripts (source_path, markdown, seeded_at)"
+        " VALUES ('/a.md', '# t', 'x')"
+    )
+    raw.execute(
+        "INSERT INTO rehearsal_sessions (started_at, pause_threshold_ms, script_json)"
+        " VALUES ('2026-11-09T10:00:00', 250, '{}')"
+    )
+    raw.execute(
+        "INSERT INTO rehearsal_slide_edits (script_id, session_id, slide_n, part, elapsed_ms,"
+        " before_text, after_text, created_at) VALUES (1, 1, 2, 1, 5, 'a', 'b', 'x')"
+    )
+    raw.commit()
+    raw.close()
+    conn = rdb.connect(path)
+    cols = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(rehearsal_slide_edits)")}
+    assert cols["session_id"] == 0  # notnull flag cleared
+    [edit] = rdb.list_edits(conn, 1)
+    assert (edit.id, edit.session_id, edit.after_text) == (1, 1, "b")
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    names = {r[1] for r in conn.execute("PRAGMA index_list(rehearsal_slide_edits)")}
+    assert "idx_rehearsal_slide_edits_script" in names
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    conn.execute("DELETE FROM rehearsal_scripts")  # the cascade survived the rebuild
+    assert conn.execute("SELECT COUNT(*) FROM rehearsal_slide_edits").fetchone()[0] == 0
+    rdb.connect(path)  # idempotent

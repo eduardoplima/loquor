@@ -15,6 +15,23 @@ SessionStatus = Literal["recording", "finished", "abandoned"]
 FeedbackStatus = Literal["none", "pending", "done", "failed", "unavailable"]
 AnalysisStatus = Literal["pending", "running", "done", "failed"]
 
+_EDITS_COLUMNS = """
+    id INTEGER PRIMARY KEY,
+    script_id INTEGER NOT NULL REFERENCES rehearsal_scripts(id) ON DELETE CASCADE,
+    -- NULL: an edit made in the review view, with no take running.
+    session_id INTEGER REFERENCES rehearsal_sessions(id) ON DELETE CASCADE,
+    slide_n INTEGER NOT NULL,
+    part INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL,
+    before_text TEXT NOT NULL,
+    after_text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+"""
+_EDITS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_rehearsal_slide_edits_script
+    ON rehearsal_slide_edits(script_id, slide_n, id);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rehearsal_scripts (
     -- AUTOINCREMENT: a reseeded copy never reuses a deleted id, so edits orphaned by a
@@ -71,21 +88,8 @@ CREATE TABLE IF NOT EXISTS rehearsal_intervals (
     end_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rehearsal_intervals_segment ON rehearsal_intervals(segment_id);
-
-CREATE TABLE IF NOT EXISTS rehearsal_slide_edits (
-    id INTEGER PRIMARY KEY,
-    script_id INTEGER NOT NULL REFERENCES rehearsal_scripts(id) ON DELETE CASCADE,
-    session_id INTEGER NOT NULL REFERENCES rehearsal_sessions(id) ON DELETE CASCADE,
-    slide_n INTEGER NOT NULL,
-    part INTEGER NOT NULL,
-    elapsed_ms INTEGER NOT NULL,
-    before_text TEXT NOT NULL,
-    after_text TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_rehearsal_slide_edits_script
-    ON rehearsal_slide_edits(script_id, slide_n, id);
 """
+SCHEMA += f"CREATE TABLE IF NOT EXISTS rehearsal_slide_edits ({_EDITS_COLUMNS});" + _EDITS_INDEX
 
 
 @dataclass(frozen=True)
@@ -117,7 +121,7 @@ class WorkingScript:
 class SlideEdit:
     id: int
     script_id: int
-    session_id: int
+    session_id: int | None
     slide_n: int
     part: int
     elapsed_ms: int
@@ -160,6 +164,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_scripts_autoincrement(conn)
+    _migrate_edits_nullable_session(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(rehearsal_sessions)")}
     if "script_id" not in cols:
         conn.execute(
@@ -180,6 +185,19 @@ def _migrate_scripts_autoincrement(conn: sqlite3.Connection) -> None:
         return
     conn.execute("DROP TABLE rehearsal_scripts")
     conn.executescript(SCHEMA)
+
+
+def _migrate_edits_nullable_session(conn: sqlite3.Connection) -> None:
+    """Edits made with no take running have no session: rebuild a NOT NULL `session_id`."""
+    notnull = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(rehearsal_slide_edits)")}
+    if notnull.get("session_id") != 1:
+        return
+    with transaction(conn):
+        conn.execute(f"CREATE TABLE rehearsal_slide_edits_new ({_EDITS_COLUMNS})")
+        conn.execute("INSERT INTO rehearsal_slide_edits_new SELECT * FROM rehearsal_slide_edits")
+        conn.execute("DROP TABLE rehearsal_slide_edits")
+        conn.execute("ALTER TABLE rehearsal_slide_edits_new RENAME TO rehearsal_slide_edits")
+        conn.execute(_EDITS_INDEX)
 
 
 def _session(row: sqlite3.Row) -> RehearsalSession:
@@ -414,7 +432,7 @@ def insert_edit(
     conn: sqlite3.Connection,
     *,
     script_id: int,
-    session_id: int,
+    session_id: int | None,
     slide_n: int,
     part: int,
     elapsed_ms: int,

@@ -234,9 +234,10 @@ def test_deleting_the_working_script_cascades_its_edits(conn: sqlite3.Connection
     script_id = rdb.create_working_script(conn, "/a.md", "# t\n")
     s1, _ = _two_sessions(conn, script_id)
     _edit(conn, script_id, s1, 1, 1, "b")
-    conn.execute("UPDATE rehearsal_sessions SET script_id = NULL")
     conn.execute("DELETE FROM rehearsal_scripts")
     assert conn.execute("SELECT COUNT(*) FROM rehearsal_slide_edits").fetchone()[0] == 0
+    got = rdb.get_session(conn, s1)
+    assert got is not None and got.script_id is None
 
 
 def test_old_database_without_script_id_is_migrated(tmp_path: Path) -> None:

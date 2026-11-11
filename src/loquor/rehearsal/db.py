@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS rehearsal_sessions (
     feedback_json TEXT,
     feedback_error TEXT,
     feedback_model TEXT,
-    script_id INTEGER REFERENCES rehearsal_scripts(id)
+    script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS rehearsal_segments (
@@ -161,7 +161,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "script_id" not in cols:
         conn.execute(
             "ALTER TABLE rehearsal_sessions"
-            " ADD COLUMN script_id INTEGER REFERENCES rehearsal_scripts(id)"
+            " ADD COLUMN script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL"
         )
 
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
 
 _HEADER = re.compile(r"^## S(\d+) — (.+?) · ⏱ (\d+):(\d\d)\s*$")
 _CHECKPOINT = re.compile(r"S(\d+) ≈ (\d+):(\d\d)")
@@ -39,12 +40,63 @@ class Script:
 
 
 def _clean_body(lines: list[str]) -> str:
-    body = "\n".join(lines).strip()
+    return _strip_body("\n".join(lines))
+
+
+def _strip_body(text: str) -> str:
+    body = text.strip()
     if body.startswith('"'):
         body = body[1:]
     if body.endswith('"'):
         body = body[:-1]
     return _BLANKS.sub("\n\n", body.strip())
+
+
+def normalize_text(text: str) -> str:
+    """The body rules the parser applies, for text typed in the app. A line that would
+    start a new block when the script is rendered back is refused."""
+    for line in text.splitlines():
+        if line.startswith("## ") or line.strip() == "---":
+            raise ScriptError("o texto não pode ter linha começando com '## ' nem uma linha '---'")
+    return _strip_body(text)
+
+
+def apply_texts(script: Script, texts: Mapping[int, str]) -> Script:
+    known = {s.n for s in script.slides}
+    unknown = sorted(set(texts) - known)
+    if unknown:
+        raise ScriptError(f"slide inexistente no roteiro: S{unknown[0]}")
+    slides = [
+        replace(s, text=texts[s.n], word_count=len(texts[s.n].split())) if s.n in texts else s
+        for s in script.slides
+    ]
+    return replace(script, slides=slides)
+
+
+def render_script(markdown: str, texts: Mapping[int, str]) -> str:
+    """The seed markdown with the bodies of the slides in `texts` replaced; every other
+    line is kept byte for byte."""
+    out: list[str] = []
+    seen: set[int] = set()
+    skipping = False
+    for line in markdown.splitlines(keepends=True):
+        match = _HEADER.match(line.rstrip("\r\n"))
+        if match:
+            n = int(match.group(1))
+            out.append(line)
+            skipping = n in texts
+            if skipping:
+                seen.add(n)
+                out.append(texts[n] + "\n\n")
+        elif skipping and not (line.startswith("## ") or line.strip() == "---"):
+            continue
+        else:
+            skipping = False
+            out.append(line)
+    missing = sorted(set(texts) - seen)
+    if missing:
+        raise ScriptError(f"slide inexistente no roteiro: S{missing[0]}")
+    return "".join(out)
 
 
 def parse_script(text: str) -> Script:

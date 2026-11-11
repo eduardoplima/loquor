@@ -6,12 +6,16 @@ from loquor.rehearsal.script import (
     Checkpoint,
     Script,
     ScriptError,
+    apply_texts,
+    normalize_text,
     parse_script,
+    render_script,
     script_from_json,
     script_to_json,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "rehearsal_script.md"
+FIXTURE_TEXT = FIXTURE.read_text(encoding="utf-8")
 OWNER_SCRIPT = Path("/Users/eduardo/Dev/decicontas.br/docs/apresentacao/roteiro_defesa_30min.md")
 
 
@@ -106,3 +110,50 @@ def test_owner_script_shape_if_present() -> None:
     assert len(s.slides) == 35
     assert s.total_target_s == 2035
     assert len(s.checkpoints) == 7
+
+
+def test_normalize_text_applies_the_body_rules() -> None:
+    assert normalize_text('  "Olá.\n\n\n\nTchau."\n') == "Olá.\n\nTchau."
+
+
+def test_normalize_text_refuses_block_breaking_lines() -> None:
+    with pytest.raises(ScriptError):
+        normalize_text("Olá\n## S9 — x · ⏱ 0:10")
+    with pytest.raises(ScriptError):
+        normalize_text("Olá\n---\nTchau")
+
+
+def test_apply_texts_replaces_text_and_word_count_only() -> None:
+    script = parse_script(FIXTURE_TEXT)
+    out = apply_texts(script, {2: "Começo agora mesmo."})
+    assert out.slides[1].text == "Começo agora mesmo."
+    assert out.slides[1].word_count == 3
+    assert out.slides[1].target_s == script.slides[1].target_s
+    assert out.slides[0] == script.slides[0]
+    assert out.total_target_s == script.total_target_s
+    with pytest.raises(ScriptError):
+        apply_texts(script, {9: "x"})
+
+
+def test_render_script_without_edits_is_the_seed_bytes() -> None:
+    assert render_script(FIXTURE_TEXT, {}) == FIXTURE_TEXT
+
+
+def test_render_script_rewrites_only_edited_blocks() -> None:
+    edit = {3: "Novo corpo.\n\nSegundo parágrafo."}
+    out = render_script(FIXTURE_TEXT, edit)
+    assert parse_script(out).slides[2].text == "Novo corpo.\n\nSegundo parágrafo."
+    # Unedited blocks keep their bytes, stray quotes included.
+    assert '## S1 — Capa · ⏱ 0:30\n"Bom dia a todos.' in out
+    assert "# Antecipação de perguntas" in out
+    assert parse_script(out) == apply_texts(parse_script(FIXTURE_TEXT), edit)
+
+
+def test_render_script_on_a_block_with_a_leading_blank_line() -> None:
+    out = render_script(FIXTURE_TEXT, {2: "Começo."})
+    assert "## S2 — Divisor · ⏱ 0:05\nComeço.\n\n## S3" in out
+
+
+def test_render_script_unknown_slide_raises() -> None:
+    with pytest.raises(ScriptError):
+        render_script(FIXTURE_TEXT, {9: "x"})

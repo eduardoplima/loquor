@@ -11,9 +11,19 @@ export interface UploadItem {
   endedMs: number | null;
 }
 
+export type SegmentItem = UploadItem & { kind: "segment" };
+export interface EditItem {
+  kind: "edit";
+  slide: number;
+  part: number;
+  elapsedMs: number;
+  text: string;
+}
+export type QueueItem = SegmentItem | EditItem;
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export class UploadQueue {
+export class UploadQueue<T = UploadItem> {
   /** Called after every state change with items still to send, items given up on, and the
    * message of the most recent failed attempt (null until one fails). */
   onStatus?: (pending: number, failed: number, lastError: string | null) => void;
@@ -22,14 +32,14 @@ export class UploadQueue {
   private readonly delayMs: number;
   private readonly isRetryable: (error: unknown) => boolean;
   private lastError: string | null = null;
-  private permanent = new Set<UploadItem>(); // failed for good: drain() does not try again
-  private queue: UploadItem[] = []; // head is the item in flight
-  private lastChance: UploadItem[] = []; // failed items being retried once more by drain()
-  private failed: UploadItem[] = [];
+  private permanent = new Set<T>(); // failed for good: drain() does not try again
+  private queue: T[] = []; // head is the item in flight
+  private lastChance: T[] = []; // failed items being retried once more by drain()
+  private failed: T[] = [];
   private running: Promise<void> | null = null;
 
   constructor(
-    private readonly send: (item: UploadItem) => Promise<void>,
+    private readonly send: (item: T) => Promise<void>,
     opts: { retries?: number; delayMs?: number; isRetryable?: (error: unknown) => boolean } = {},
   ) {
     this.retries = opts.retries ?? 3;
@@ -37,7 +47,7 @@ export class UploadQueue {
     this.isRetryable = opts.isRetryable ?? (() => true);
   }
 
-  push(item: UploadItem): void {
+  push(item: T): void {
     this.queue.push(item);
     this.status();
     if (!this.running) this.running = this.run();
@@ -45,7 +55,7 @@ export class UploadQueue {
 
   /** Resolves when everything pushed so far has been sent or given up on. Items that
    * exhausted their retries get one more attempt here before being reported. */
-  async drain(): Promise<{ failed: UploadItem[] }> {
+  async drain(): Promise<{ failed: T[] }> {
     await this.idle();
     this.lastChance = this.failed.filter((item) => !this.permanent.has(item));
     this.failed = this.failed.filter((item) => this.permanent.has(item));
@@ -75,7 +85,7 @@ export class UploadQueue {
     this.running = null;
   }
 
-  private async attempt(item: UploadItem, retries: number): Promise<boolean> {
+  private async attempt(item: T, retries: number): Promise<boolean> {
     for (let tries = 0; ; tries++) {
       try {
         await this.send(item);

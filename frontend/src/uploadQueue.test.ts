@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { UploadQueue, type UploadItem } from "./uploadQueue";
+import { UploadQueue, type QueueItem, type UploadItem } from "./uploadQueue";
 
 const item = (slide: number, part = 1): UploadItem => ({
   slide,
@@ -135,5 +135,21 @@ describe("UploadQueue", () => {
   it("drain on an empty queue resolves at once", async () => {
     const queue = new UploadQueue(async () => {}, { delayMs: 0 });
     expect(await queue.drain()).toEqual({ failed: [] });
+  });
+
+  it("carries edits in order with the parts", async () => {
+    const sent: string[] = [];
+    const queue = new UploadQueue<QueueItem>(
+      async (i) => {
+        sent.push(i.kind === "edit" ? `e${i.slide}.${i.part}` : `s${i.slide}.${i.part}`);
+      },
+      { delayMs: 0 },
+    );
+    queue.push({ kind: "segment", ...item(1) });
+    queue.push({ kind: "edit", slide: 1, part: 1, elapsedMs: 10, text: "x" });
+    queue.push({ kind: "segment", ...item(1, 2) });
+    const { failed } = await queue.drain();
+    expect(sent).toEqual(["s1.1", "e1.1", "s1.2"]);
+    expect(failed).toEqual([]);
   });
 });

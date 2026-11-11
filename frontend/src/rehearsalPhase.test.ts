@@ -69,4 +69,15 @@ describe("rehearsal phase machine", () => {
     expect(transition(failed, { type: "RESET" })).toEqual(initialRehearsalState);
     expect(transition(recording, { type: "RESET" })).toEqual(initialRehearsalState);
   });
+
+  it("pauses into editing and back", () => {
+    const paused = transition(recording, { type: "PAUSE" });
+    const editing = transition(paused, { type: "EDIT" });
+    expect(editing).toMatchObject({ phase: "editing", slide: 1, part: 1 });
+    expect(transition(editing, { type: "RESUME" })).toBe(editing);
+    expect(transition(editing, { type: "FINISH" })).toBe(editing);
+    expect(transition(editing, { type: "NEXT" })).toBe(editing);
+    expect(transition(editing, { type: "EDIT_DONE" })).toMatchObject({ phase: "paused", part: 1 });
+    expect(transition(recording, { type: "EDIT" })).toBe(recording);
+  });
 });

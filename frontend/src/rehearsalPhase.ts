@@ -6,6 +6,7 @@ export type RehearsalPhase =
   | "ready"
   | "recording"
   | "paused"
+  | "editing" // script being edited while paused; no recording
   | "finishing" // last segment uploading, report being built
   | "done"
   | "error";
@@ -25,6 +26,8 @@ export type RehearsalEvent =
   | { type: "NEXT" }
   | { type: "PAUSE" }
   | { type: "RESUME" }
+  | { type: "EDIT" }
+  | { type: "EDIT_DONE" }
   | { type: "FINISH" }
   | { type: "FINISHED" }
   | { type: "FAIL"; error: string }
@@ -61,7 +64,10 @@ export function transition(state: RehearsalState, event: RehearsalEvent): Rehear
       return event.type === "FINISH" ? { ...state, phase: "finishing" } : state;
     case "paused":
       if (event.type === "RESUME") return { ...state, phase: "recording", part: state.part + 1 };
+      if (event.type === "EDIT") return { ...state, phase: "editing" };
       return event.type === "FINISH" ? { ...state, phase: "finishing" } : state;
+    case "editing":
+      return event.type === "EDIT_DONE" ? { ...state, phase: "paused" } : state;
     case "finishing":
       return event.type === "FINISHED" ? { ...state, phase: "done" } : state;
     case "done":

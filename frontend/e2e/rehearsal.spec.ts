@@ -98,11 +98,17 @@ interface EditBody {
 interface Mock {
   segments: SegmentMeta[];
   edits: EditBody[];
+  slideEdits: { slide_n: number; text: string }[];
   calls: string[];
 }
 
+let busyTake = false; // a take records elsewhere: the review's saves get 409
+test.beforeEach(() => {
+  busyTake = false;
+});
+
 async function mock(page: Page): Promise<Mock> {
-  const seen: Mock = { segments: [], edits: [], calls: [] };
+  const seen: Mock = { segments: [], edits: [], slideEdits: [], calls: [] };
   await page.route("**/rehearsal-deck/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: deckHtml }),
   );
@@ -138,6 +144,18 @@ async function mock(page: Page): Promise<Mock> {
       seen.edits.push(body);
       const words = body.text.split(/\s+/).filter(Boolean).length;
       return json({ edit_id: seen.edits.length, slide_n: body.slide_n, text: body.text, word_count: words }, 201);
+    }
+    const put = key.match(/^PUT \/api\/rehearsal\/script\/slides\/(\d+)$/);
+    if (put) {
+      const slide_n = Number(put[1]);
+      const body = request.postDataJSON() as { text: string };
+      if (busyTake) return json({ detail: "Há um ensaio em andamento." }, 409);
+      if (/^## /m.test(body.text))
+        return json({ detail: "o texto não pode ter linha começando com '## ' nem uma linha '---'" }, 422);
+      if (body.text === script.slides[slide_n - 1].text) return json({ detail: "texto igual ao atual" }, 409);
+      seen.slideEdits.push({ slide_n, text: body.text });
+      const words = body.text.split(/\s+/).filter(Boolean).length;
+      return json({ edit_id: 100 + seen.slideEdits.length, slide_n, text: body.text, word_count: words });
     }
     if (key === "GET /api/rehearsal/script/download")
       return route.fulfill({ status: 200, contentType: "text/markdown", body: "# x" });
@@ -480,3 +498,68 @@ async function deckTitle(page: Page): Promise<string | undefined> {
   const frame = page.frames().find((f) => f.url().includes("/rehearsal-deck/"));
   return frame?.evaluate(() => document.title);
 }
+
+test("review page: every slide with its text, blur saves, Ctrl+Enter saves, Esc restores", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#rehearsal-script");
+  const rows = page.locator(".script-row");
+  await expect(rows).toHaveCount(3);
+  await expect(page.locator(".script-review-summary")).toContainText("3 slides · 1:15");
+  const frames = page.locator(".script-thumb iframe");
+  await expect(frames.first()).toHaveAttribute("src", /rehearsal-deck/); // lazily loaded, first row visible
+  const field = rows.nth(1).locator("textarea.script-text");
+  await field.fill("Usei um método simples. E rápido.");
+  await expect(rows.nth(1).locator(".script-words")).toHaveText("6");
+  await field.blur();
+  await expect(rows.nth(1).locator(".script-saved")).toHaveText(/✓ salvo \d\d:\d\d/);
+  expect(seen.slideEdits).toEqual([{ slide_n: 2, text: "Usei um método simples. E rápido." }]);
+  // Ctrl+Enter saves without leaving the field.
+  await field.fill("Terceira versão.");
+  await field.press("Control+Enter");
+  await expect(rows.nth(1).locator(".script-saved")).toHaveText(/✓ salvo/);
+  expect(seen.slideEdits.at(-1)).toEqual({ slide_n: 2, text: "Terceira versão." });
+  // Esc restores the saved text; the blur that follows sends nothing.
+  await field.fill("Rascunho descartado");
+  await field.press("Escape");
+  await expect(field).toHaveValue("Terceira versão.");
+  await field.blur();
+  expect(seen.slideEdits).toHaveLength(2);
+  // Unchanged text after a reload: nothing is sent.
+  await rows.nth(0).locator("textarea").fill(`  ${script.slides[0].text}  `);
+  await rows.nth(0).locator("textarea").blur();
+  expect(seen.calls.filter((c) => c.startsWith("PUT")).length).toBe(2);
+});
+
+test("review page: refusals keep the text and show why", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#rehearsal-script");
+  const row = page.locator(".script-row").nth(2);
+  const field = row.locator("textarea.script-text");
+  await field.fill("Obrigado.\n## Nova seção");
+  await field.blur();
+  await expect(row.locator(".script-saved")).toHaveText(/começando com '## '/);
+  await expect(field).toHaveValue("Obrigado.\n## Nova seção");
+  expect(seen.slideEdits).toEqual([]);
+  await field.fill("   ");
+  await field.blur();
+  await expect(row.locator(".script-saved")).toHaveText("O texto não pode ficar vazio.");
+  busyTake = true;
+  await field.fill("Texto válido.");
+  await field.blur();
+  await expect(row.locator(".script-saved")).toHaveText("Há um ensaio em andamento.");
+  await expect(field).toHaveValue("Texto válido.");
+  busyTake = false;
+  await field.press("Control+Enter");
+  await expect(row.locator(".script-saved")).toHaveText(/✓ salvo/);
+});
+
+test("review page: the setup link leads there and the take is untouched", async ({ page }) => {
+  await mock(page);
+  await openReady(page);
+  await page.locator("#rehearsal-review").click();
+  await expect(page).toHaveURL(/#rehearsal-script$/);
+  await expect(page.locator("#rehearsal-script-review")).toBeVisible();
+  await expect(page.locator("#rehearsal-setup")).toBeHidden();
+  await page.goBack();
+  await expect(page.locator("#rehearsal-start")).toBeEnabled();
+});

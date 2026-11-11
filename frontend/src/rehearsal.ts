@@ -19,6 +19,7 @@ import {
   reanalyzeSegment,
   retryFeedback,
   saveEdit,
+  saveScriptSlide,
   uploadSegment,
   type RehearsalReport,
   type Script,
@@ -31,6 +32,7 @@ import {
   type RehearsalState,
 } from "./rehearsalPhase";
 import { DECK_URL, deckAvailable, showDeckSlide } from "./rehearsalDeck";
+import { renderScriptReview } from "./rehearsalScriptView";
 import { escapeHtml } from "./ui";
 import { UploadQueue, type QueueItem } from "./uploadQueue";
 
@@ -39,8 +41,9 @@ const CLOCK_TICK_MS = 500;
 const ESC_WINDOW_MS = 2000;
 
 export interface RehearsalViewHandle {
-  /** Show the rehearsal; with a session id, show that session's report instead. */
-  show(reportId?: number): void;
+  /** Show the rehearsal; with a session id, that session's report; with "script", the
+   * script review page. */
+  show(target?: number | "script"): void;
   hide(): void;
   isBusy(): boolean;
 }
@@ -71,13 +74,15 @@ export function initRehearsal(): RehearsalViewHandle {
   const retryBtn = el<HTMLButtonElement>("rehearsal-retry");
   const controlsEl = el("rehearsal-controls");
   const reportEl = el("rehearsal-report");
+  const reviewEl = el("rehearsal-script-review");
   const summaryEl = document.createElement("p");
   summaryEl.id = "rehearsal-summary";
   summaryEl.className = "muted";
   const sessionsEl = document.createElement("ul");
   sessionsEl.id = "rehearsal-sessions";
   sessionsEl.className = "rehearsal-sessions";
-  setupEl.append(summaryEl, el("rehearsal-download"), sessionsEl); // the link under the summary
+  // The links under the summary.
+  setupEl.append(summaryEl, el("rehearsal-download"), el("rehearsal-review"), sessionsEl);
 
   const recorder = new PcmRecorder();
   let state: RehearsalState = initialRehearsalState;
@@ -96,6 +101,8 @@ export function initRehearsal(): RehearsalViewHandle {
   let starting = false;
   let completing = false;
   let viewingReport = false;
+  let viewingScript = false;
+  let review: { dispose(): void } | null = null;
   let pollTimer: number | undefined;
   let reportRun = 0; // bumped to drop a stale report fetch or poll
   let reportFailures = 0; // consecutive failed fetches of the report on screen
@@ -146,18 +153,20 @@ export function initRehearsal(): RehearsalViewHandle {
     const { phase } = state;
     section.dataset.phase = phase;
     reportEl.hidden = !viewingReport;
-    setupEl.hidden = viewingReport || phase !== "ready";
-    takeEl.hidden = viewingReport || phase === "idle" || phase === "done";
-    controlsEl.hidden = viewingReport;
-    progressEl.hidden = viewingReport;
-    clockEl.hidden = viewingReport;
+    reviewEl.hidden = !viewingScript;
+    const away = viewingReport || viewingScript; // the take's parts stay out of sight
+    setupEl.hidden = away || phase !== "ready";
+    takeEl.hidden = away || phase === "idle" || phase === "done";
+    controlsEl.hidden = away;
+    progressEl.hidden = away;
+    clockEl.hidden = away;
     startBtn.disabled = phase !== "ready" || starting;
     startBtn.textContent = starting ? "Preparando…" : "Começar";
     const halted = phase === "paused" || phase === "editing";
     finishBtn.hidden = !(phase === "recording" || halted || (phase === "finishing" && skipFailed));
     finishBtn.textContent = phase === "finishing" ? "Encerrar sem os trechos" : "Encerrar";
     finishBtn.disabled = phase === "finishing" && completing;
-    resumeBtn.hidden = viewingReport || !halted;
+    resumeBtn.hidden = away || !halted;
     retryBtn.hidden = !(phase === "finishing" && !completing);
     retryBtn.disabled = completing;
     if (script && state.slide > 0) {
@@ -724,7 +733,7 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   window.addEventListener("keydown", (event) => {
-    if (section.hidden || viewingReport || ignoredTarget(event.target)) return;
+    if (section.hidden || viewingReport || viewingScript || ignoredTarget(event.target)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === " " || event.code === "Space") {
       event.preventDefault(); // no page scroll, and no click on a focused button
@@ -744,7 +753,7 @@ export function initRehearsal(): RehearsalViewHandle {
   });
   // A focused button is clicked by Space on keyup; the keydown handler already acted.
   window.addEventListener("keyup", (event) => {
-    if (section.hidden || viewingReport || ignoredTarget(event.target)) return;
+    if (section.hidden || viewingReport || viewingScript || ignoredTarget(event.target)) return;
     if (event.key === " " || event.code === "Space") event.preventDefault();
   });
 
@@ -772,19 +781,67 @@ export function initRehearsal(): RehearsalViewHandle {
       reset(true);
     else releaseMic();
   });
+
+  function busy(): boolean {
+    const { phase } = state;
+    return phase === "recording" || phase === "paused" || phase === "editing" || phase === "finishing";
+  }
+
+  // --- script review -----------------------------------------------------------------------
+
+  function closeReview(): void {
+    viewingScript = false;
+    review?.dispose();
+    review = null;
+    reviewEl.replaceChildren();
+  }
+
+  async function showReview(run: number): Promise<void> {
+    say("Carregando o roteiro…");
+    let loaded: Script;
+    try {
+      loaded = await getScript();
+    } catch (error) {
+      if (run !== reportRun) return;
+      const text = message(error);
+      say(
+        text.includes("LOQUOR_REHEARSAL_SCRIPT")
+          ? `Roteiro indisponível: ${text}`
+          : `Roteiro indisponível: ${text} (verifique LOQUOR_REHEARSAL_SCRIPT).`,
+        true,
+      );
+      return;
+    }
+    const deckOk = await deckAvailable();
+    if (run !== reportRun) return;
+    say("");
+    review = renderScriptReview(reviewEl, loaded, deckOk, { save: saveScriptSlide });
+  }
+
   render();
 
   return {
-    show(reportId?: number) {
+    show(target?: number | "script") {
       section.hidden = false;
+      if (target === "script") {
+        if (busy()) return; // never interrupt a take
+        closeReview();
+        viewingReport = false;
+        viewingScript = true;
+        stopPolling();
+        reportRun += 1;
+        releaseMic();
+        uploadText = "";
+        captureText = "";
+        render();
+        progressEl.textContent = "";
+        void showReview(reportRun);
+        return;
+      }
+      closeReview();
+      const reportId = target;
       if (reportId !== undefined) {
-        if (
-          state.phase === "recording" ||
-          state.phase === "paused" ||
-          state.phase === "editing" ||
-          state.phase === "finishing"
-        )
-          return; // never interrupt a take
+        if (busy()) return; // never interrupt a take
         viewingReport = true;
         releaseMic();
         uploadText = "";
@@ -810,6 +867,7 @@ export function initRehearsal(): RehearsalViewHandle {
     },
     hide() {
       section.hidden = true;
+      closeReview();
       stopPolling();
       reportRun += 1;
       if (state.phase === "finishing") {
@@ -819,10 +877,6 @@ export function initRehearsal(): RehearsalViewHandle {
       }
       reset();
     },
-    isBusy: () =>
-      state.phase === "recording" ||
-      state.phase === "paused" ||
-      state.phase === "editing" ||
-      state.phase === "finishing",
+    isBusy: busy,
   };
 }

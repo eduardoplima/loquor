@@ -349,7 +349,8 @@ async function openSession(sessionId: number): Promise<void> {
 function handleLocation(): void {
   const hash = window.location.hash;
   // Leaving the rehearsal mid-take ends it: ask first, and stay if the answer is no.
-  const toRehearsal = hash === "#rehearsal" || /^#rehearsal-report=\d+$/.test(hash);
+  const toRehearsal =
+    hash === "#rehearsal" || hash === "#rehearsal-script" || /^#rehearsal-report=\d+$/.test(hash);
   if (!toRehearsal && rehearsal.isBusy() && !confirm("Encerrar o ensaio em andamento?")) {
     location.hash = "#rehearsal";
     return;
@@ -361,6 +362,12 @@ function handleLocation(): void {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
     rehearsal.hide();
     game.show(report ? Number(report[1]) : undefined);
+    return;
+  }
+  if (hash === "#rehearsal-script") {
+    for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
+    game.hide();
+    rehearsal.show("script");
     return;
   }
   const rehearsalReport = hash.match(/^#rehearsal-report=(\d+)$/);

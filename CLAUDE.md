@@ -22,7 +22,7 @@ with the read-only sandbox, never in this repo. Ask before adding any other host
 The rehearsal view (`#rehearsal`) has its own `rehearsal.db` and routes, shares no axis with the
 three modes, and sends script and transcript text for feedback via the shared `claude_cli`.
 The script is seeded once from `LOQUOR_REHEARSAL_SCRIPT` into `rehearsal.db` and edited there
-during pauses; the file is never re-read (to reseed, delete the `rehearsal_scripts` row with `PRAGMA foreign_keys=ON`).
+during pauses or in the review view (`#rehearsal-script`); the file is never re-read (to reseed, delete the `rehearsal_scripts` row with `PRAGMA foreign_keys=ON`).
 Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
 
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
@@ -158,6 +158,7 @@ milestones, detailed in the design doc:
 - **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation. *Done.*
 - **R1** — Rehearsal view: per-slide capture, pt cadence metrics, claude -p discourse feedback. *Done.*
 - **R2** — Living script: edit while paused, persisted across takes, `.md` download, before/final/spoken report. *Done.*
+- **R3** — Script review view: every slide with the deck beside an editable text, saved on blur, no session. *Done.*
 
 ## Maintaining this file
 

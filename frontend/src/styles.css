@@ -1727,3 +1727,55 @@ body[data-game-phase="narrating"] .game-speaker::before {
     grid-template-columns: 1fr;
   }
 }
+.rehearsal-script-review .script-review-summary a {
+  margin-left: 0.5rem;
+}
+.rehearsal-script-review .script-row {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 1rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.rehearsal-script-review .script-thumb {
+  aspect-ratio: 16 / 9;
+  background: #111;
+}
+.rehearsal-script-review .script-thumb iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+}
+.rehearsal-script-review .script-thumb-none {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  color: #ddd;
+}
+.rehearsal-script-review .script-edit h3 {
+  margin: 0 0 4px;
+  font-size: 1rem;
+  color: var(--green);
+}
+.rehearsal-script-review .script-text {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  font-family: Georgia, serif;
+  font-size: 1.1rem;
+  line-height: 1.6;
+  resize: vertical;
+}
+.rehearsal-script-review .script-saved.ok {
+  color: var(--green);
+}
+.rehearsal-script-review .script-saved.error {
+  color: #a3382a;
+}
+@media (max-width: 1020px) {
+  .rehearsal-script-review .script-row {
+    grid-template-columns: 1fr;
+  }
+}

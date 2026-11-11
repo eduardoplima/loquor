@@ -92,7 +92,7 @@ def build_report(
             done = seg.analysis_status == "done"
             words = words_from_json(seg.asr_words_json) if done and seg.asr_words_json else []
             nuclei = json.loads(seg.nuclei_json) if done and seg.nuclei_json else []
-            parts.append(SlidePart(seg.duration_ms, intervals, words, len(nuclei), done))
+            parts.append(SlidePart(seg.duration_ms, intervals, words, nuclei, done))
             timeline += [
                 Interval(i.kind, i.start_ms + offset, i.end_ms + offset) for i in intervals
             ]

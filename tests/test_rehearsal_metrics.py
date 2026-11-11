@@ -1,9 +1,12 @@
+import pytest
+
 from loquor.asr import TranscriptWord
 from loquor.models import Interval
 from loquor.rehearsal.metrics import (
     SlidePart,
     checkpoint_rows,
     crutch_counts,
+    nuclei_runs,
     slide_metrics,
     totals,
 )
@@ -21,7 +24,7 @@ def words(k: int) -> list[TranscriptWord]:
 def part(
     duration_ms: int, intervals: list[Interval], k: int = 0, analysed: bool = True
 ) -> SlidePart:
-    return SlidePart(duration_ms, intervals, words(k), 10, analysed)
+    return SlidePart(duration_ms, intervals, words(k), [i * 100 for i in range(10)], analysed)
 
 
 def S(a: int, b: int) -> Interval:
@@ -126,3 +129,46 @@ def test_totals_wpm_uses_analysed_slides_only() -> None:
     assert t.actual_s == 120.0
     assert t.wpm_total == 60.0
     assert totals(script, [b], 250, []).wpm_total is None
+
+
+def test_nuclei_runs_split_at_pauses() -> None:
+    assert nuclei_runs([100, 200, 900, 1000, 1100], [S(300, 800)]) == [2, 3]
+    assert nuclei_runs([100, 200], [S(300, 800)]) == [2]  # empty trailing run dropped
+    assert nuclei_runs([], [S(300, 800)]) == []
+    assert nuclei_runs([100, 500, 900], [S(300, 800)]) == [2, 1]  # inside a pause: run before
+
+
+def _fluent_part(nuclei: list[int]) -> SlidePart:
+    ivs = [S(0, 50), P(50, 300), S(300, 800), P(800, 1_200), S(1_200, 2_000)]
+    return SlidePart(2_000, ivs, words(5), nuclei, True)
+
+
+def test_speech_rate_and_mean_run_per_slide() -> None:
+    m = slide_metrics(slide(), [_fluent_part([100, 200, 900, 1000, 1100])], 250)
+    assert m.nuclei == 5 and m.runs == 2 and m.mean_run_nuclei == 2.5
+    assert m.speech_rate_nuclei_per_s == pytest.approx(5 / 1.15)  # window 50..1200
+
+
+def test_runs_do_not_span_parts() -> None:
+    ivs = [P(0, 1000)]
+    parts = [SlidePart(1000, ivs, words(1), [100, 200], True) for _ in range(2)]
+    m = slide_metrics(slide(), parts, 250)
+    assert m.runs == 2 and m.nuclei == 4 and m.mean_run_nuclei == 2.0
+
+
+def test_totals_pool_runs_and_nuclei_as_ratios_of_sums() -> None:
+    script = Script("t", [slide(1), slide(2)], [], 100)
+    a = slide_metrics(slide(1), [_fluent_part([100, 200, 900, 1000, 1100])], 250)  # 5 / 2 runs
+    ivs = [P(0, 1000)]
+    b = slide_metrics(slide(2), [SlidePart(1000, ivs, words(1), [100], True)], 250)  # 1 / 1 run
+    t = totals(script, [a, b], 250, [])
+    assert t.runs == 3
+    assert t.mean_run_nuclei == 2.0  # 6 / 3, not mean(2.5, 1)
+    assert t.speech_rate_nuclei_per_s == pytest.approx(6 / 2.15)
+
+
+def test_unanalysed_slide_has_null_fluency() -> None:
+    p = SlidePart(2_000, [P(0, 2_000)], [], [100, 200], False)
+    m = slide_metrics(slide(), [p], 250)
+    assert m.speech_rate_nuclei_per_s is None and m.mean_run_nuclei is None
+    assert m.runs == 0 and m.nuclei == 0

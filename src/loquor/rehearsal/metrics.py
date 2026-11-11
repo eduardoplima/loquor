@@ -1,8 +1,10 @@
 """Pure cadence metrics for a rehearsal: per slide, checkpoint table and pooled totals.
 
-Rehearsal speech is a rehearsed script, not formulation, so none of the Mode B utterance-fluency
-metrics (mean length of run, pause location) appear here: only timing against the plan, speaking
-rate and pause counts. Aggregates are ratios of sums, never means of per-slide ratios."""
+Rehearsal speech is a rehearsed script, not formulation, so Mode B pause location does not appear
+here: timing against the plan, speaking rate and pause counts. The acoustic speed set (speech
+rate, articulation rate, mean length of run) is counted in syllable nuclei, never in ASR words or
+text syllables; it stays on the rehearsal's own axis.
+Aggregates are ratios of sums, never means of per-slide ratios."""
 
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ class SlidePart:
     duration_ms: int
     intervals: list[Interval]
     words: list[TranscriptWord]
-    nuclei_count: int
+    nuclei_ms: list[int]
     analysed: bool
 
 
@@ -61,6 +63,10 @@ class SlideMetrics:
     recorded: bool  # False when the slide has no part at all (never reached, or lost)
     speech_ms: int = 0
     window_ms: int = 0  # summed trimmed speaking window, the denominator of pauses.per_minute
+    speech_rate_nuclei_per_s: float | None = None
+    mean_run_nuclei: float | None = None
+    runs: int = 0
+    nuclei: int = 0
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,9 @@ class Totals:
     pauses: PauseStats
     crutch_words: dict[str, int]
     crutch_caveat: str
+    speech_rate_nuclei_per_s: float | None = None
+    mean_run_nuclei: float | None = None
+    runs: int = 0
 
 
 def _empty_pause_stats() -> PauseStats:
@@ -111,6 +120,16 @@ def merge_pause_stats(parts: list[PauseStats], window_ms: int) -> PauseStats:
         per_minute=count / (window_ms / 60_000) if window_ms > 0 else 0.0,
         histogram=histogram,
     )
+
+
+def nuclei_runs(nuclei_ms: list[int], pauses: list[Interval]) -> list[int]:
+    """Nuclei per run: runs are split at each pause's end. A nucleus inside a pause stays in the
+    run before it. Runs with no nuclei are dropped."""
+    ends = [p.end_ms for p in sorted(pauses, key=lambda p: p.start_ms)]
+    counts = [0] * (len(ends) + 1)
+    for t in sorted(nuclei_ms):
+        counts[sum(1 for e in ends if t >= e)] += 1
+    return [c for c in counts if c > 0]
 
 
 def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int) -> SlideMetrics:
@@ -149,6 +168,8 @@ def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int)
     words_scripted = slide.word_count
     words_spoken = sum(len(p.words) for p in parts) if analysed else 0
     wpm_total = wpm_speaking = spoken_ratio = articulation = None
+    speech_rate = mean_run = None
+    run_lengths: list[int] = []
     if analysed:
         if actual_s > 0:
             wpm_total = words_spoken / (actual_s / 60)
@@ -156,7 +177,14 @@ def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int)
             wpm_speaking = words_spoken / (window_ms / 60_000)
         if words_scripted > 0:
             spoken_ratio = words_spoken / words_scripted
-        articulation = acoustic_articulation_rate(sum(p.nuclei_count for p in parts), all_intervals)
+        nuclei_total = sum(len(p.nuclei_ms) for p in parts)
+        articulation = acoustic_articulation_rate(nuclei_total, all_intervals)
+        for part, t in zip(parts, trimmed, strict=True):
+            run_lengths += nuclei_runs(part.nuclei_ms, pauses(t, threshold_ms))
+        if window_ms > 0:
+            speech_rate = nuclei_total / (window_ms / 1000)
+        if run_lengths:
+            mean_run = sum(run_lengths) / len(run_lengths)
 
     return SlideMetrics(
         n=slide.n,
@@ -179,6 +207,10 @@ def slide_metrics(slide: ScriptSlide, parts: list[SlidePart], threshold_ms: int)
         recorded=bool(parts),
         speech_ms=speech_ms,
         window_ms=window_ms,
+        speech_rate_nuclei_per_s=speech_rate,
+        mean_run_nuclei=mean_run,
+        runs=len(run_lengths),
+        nuclei=sum(run_lengths) if analysed else 0,
     )
 
 
@@ -207,6 +239,10 @@ def totals(
     analysed_s = sum(s.actual_s for s in slides if s.analysed)
     words_spoken = sum(s.words_spoken for s in slides)
     speech_ms = sum(s.speech_ms for s in slides)
+    fluent = [s for s in slides if s.analysed]
+    nuclei = sum(s.nuclei for s in fluent)
+    runs = sum(s.runs for s in fluent)
+    window_s = sum(s.window_ms for s in fluent) / 1000
     return Totals(
         target_s=script.total_target_s,
         actual_s=actual_s,
@@ -218,4 +254,7 @@ def totals(
         pauses=merge_pause_stats([s.pauses for s in slides], sum(s.window_ms for s in slides)),
         crutch_words=crutch_counts(all_words),
         crutch_caveat=CRUTCH_CAVEAT,
+        speech_rate_nuclei_per_s=nuclei / window_s if window_s > 0 else None,
+        mean_run_nuclei=nuclei / runs if runs else None,
+        runs=runs,
     )

@@ -30,13 +30,13 @@ import {
   type RehearsalEvent,
   type RehearsalState,
 } from "./rehearsalPhase";
+import { DECK_URL, deckAvailable, showDeckSlide } from "./rehearsalDeck";
 import { escapeHtml } from "./ui";
 import { UploadQueue, type QueueItem } from "./uploadQueue";
 
 const PAUSE_THRESHOLD_MS = 250;
 const CLOCK_TICK_MS = 500;
 const ESC_WINDOW_MS = 2000;
-const DECK_URL = "/rehearsal-deck/index.html?hash=false";
 
 export interface RehearsalViewHandle {
   /** Show the rehearsal; with a session id, show that session's report instead. */
@@ -107,7 +107,7 @@ export function initRehearsal(): RehearsalViewHandle {
   let partStartedMs: number | null = null;
 
   // Deck: whether it exists, and whether the iframe has loaded and can take commands.
-  let deckAvailable = false;
+  let hasDeck = false;
   let deckLoaded = false;
 
   // Status line pieces.
@@ -209,20 +209,15 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   function driveDeck(n: number): void {
-    if (!deckAvailable || !deckLoaded || !deck.contentWindow) return;
-    deck.contentWindow.postMessage(JSON.stringify({ method: "slide", args: [n - 1, 0] }), "*");
+    if (!hasDeck || !deckLoaded) return;
+    showDeckSlide(deck, n);
   }
 
   async function setupDeck(run: number): Promise<void> {
-    if (deckAvailable) return;
-    let ok = false;
-    try {
-      ok = (await fetch(DECK_URL, { method: "HEAD" })).ok;
-    } catch {
-      ok = false;
-    }
+    if (hasDeck) return;
+    const ok = await deckAvailable();
     if (run !== generation) return;
-    deckAvailable = ok;
+    hasDeck = ok;
     deck.hidden = !ok;
     deckNote.hidden = ok;
     if (!ok) {
@@ -235,7 +230,7 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   deck.addEventListener("load", () => {
-    if (!deckAvailable) return;
+    if (!hasDeck) return;
     deckLoaded = true;
     driveDeck(Math.max(state.slide, 1));
   });

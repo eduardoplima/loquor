@@ -7,9 +7,11 @@ import {
   isAlreadyFinished,
   isDuplicateSegment,
   isRetryableUpload,
+  isSameText,
   normalizeScriptText,
   reanalyzeSegment,
   saveEdit,
+  saveScriptSlide,
   uploadSegment,
 } from "./rehearsalApi";
 
@@ -173,5 +175,28 @@ describe("normalizeScriptText", () => {
     expect(normalizeScriptText("Bom dia a todos.\n\nVou começar agora.")).toBe(
       "Bom dia a todos.\n\nVou começar agora.",
     );
+  });
+});
+
+describe("isSameText", () => {
+  it("is the 409 for an unchanged text and nothing else", () => {
+    expect(isSameText(409, "texto igual ao atual")).toBe(true);
+    expect(isSameText(409, "Há um ensaio em andamento.")).toBe(false);
+    expect(isSameText(422, "texto igual ao atual")).toBe(false);
+  });
+});
+
+describe("saveScriptSlide", () => {
+  it("PUTs the text to the slide's route", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ edit_id: 3, slide_n: 2, text: "Novo.", word_count: 1 }), { status: 200 });
+    });
+    const receipt = await saveScriptSlide(2, "Novo.");
+    expect(receipt.edit_id).toBe(3);
+    expect(calls[0].url).toBe("/api/rehearsal/script/slides/2");
+    expect(calls[0].init.method).toBe("PUT");
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ text: "Novo." });
   });
 });

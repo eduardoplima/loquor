@@ -269,6 +269,25 @@ export async function saveEdit(
   return parse(await fetch(`${BASE}/sessions/${sessionId}/edits`, post(meta)));
 }
 
+/** The server's refusal of a script edit that changes nothing (`script.edit_slide`). */
+export const SAME_TEXT = "texto igual ao atual";
+
+export function isSameText(status: number, detail: string | undefined): boolean {
+  return status === 409 && detail === SAME_TEXT;
+}
+
+/** Saves a slide's script text outside a take. A refused text (422) or an unchanged one (409)
+ * is a `RehearsalError` that a retry would not fix. */
+export async function saveScriptSlide(slide_n: number, text: string): Promise<EditReceipt> {
+  return parse(
+    await fetch(`${BASE}/script/slides/${slide_n}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
+  );
+}
+
 /** Closes the session. A resend after a lost response finds it finished: that is success. */
 export async function finishRehearsal(sessionId: number): Promise<void> {
   try {

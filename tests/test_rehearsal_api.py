@@ -30,11 +30,15 @@ class FakeFeedback:
 
 
 def make_client(
-    tmp_path: Path, script: bool = True, deck: bool = False, feedback: Any = None
+    tmp_path: Path,
+    script: bool = True,
+    deck: bool = False,
+    feedback: Any = None,
+    script_name: str = "roteiro.md",
 ) -> TestClient:
     script_path = None
     if script:
-        script_path = tmp_path / "roteiro.md"
+        script_path = tmp_path / script_name
         script_path.write_text((FIXTURES / "rehearsal_script.md").read_text("utf-8"), "utf-8")
     deck_path = None
     if deck:
@@ -320,6 +324,25 @@ def test_download_is_markdown_that_parses_to_the_current_script(tmp_path: Path) 
     assert resp.headers["content-type"].startswith("text/markdown")
     assert 'filename="roteiro.md"' in resp.headers["content-disposition"]
     assert asdict(parse_script(resp.text)) == current
+
+
+def test_download_of_a_non_latin1_file_name(tmp_path: Path) -> None:
+    from loquor.rehearsal.script import parse_script
+
+    with make_client(tmp_path, script_name="roteiro — final.md") as client:
+        resp = client.get("/api/rehearsal/script/download")
+    assert resp.status_code == 200
+    header = resp.headers["content-disposition"]
+    assert "filename*=UTF-8''roteiro%20%E2%80%94%20final.md" in header
+    assert 'filename="roteiro.md"' in header
+    parse_script(resp.text)
+
+
+def test_content_disposition_keeps_a_plain_name_and_replaces_a_quote() -> None:
+    from loquor.rehearsal.routes import content_disposition
+
+    assert content_disposition("r.md") == "attachment; filename=\"r.md\"; filename*=UTF-8''r.md"
+    assert content_disposition('a"b.md').startswith('attachment; filename="roteiro.md"; ')
 
 
 def test_download_without_a_script_is_404(tmp_path: Path) -> None:

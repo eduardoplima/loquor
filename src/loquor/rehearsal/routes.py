@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import asdict
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import PlainTextResponse
@@ -63,6 +64,14 @@ def _http(error: Exception) -> HTTPException:
 _ERRORS = (InvalidText, RehearsalNotFound, RehearsalConflict, UploadTooLarge, ScriptUnavailable)
 
 
+def content_disposition(filename: str) -> str:
+    """An attachment header any file name survives: headers are latin-1, so the real name
+    goes in RFC 5987 `filename*`, and a plain-ASCII fallback in `filename`."""
+    plain = filename.isascii() and filename.isprintable() and not set(filename) & {'"', "\\"}
+    fallback = filename if plain else "roteiro.md"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
+
+
 def build_router(service: RehearsalService) -> APIRouter:
     router = APIRouter(prefix="/api/rehearsal")
 
@@ -82,7 +91,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return PlainTextResponse(
             markdown,
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": content_disposition(filename)},
         )
 
     @router.post("/sessions/{session_id}/edits", status_code=201)

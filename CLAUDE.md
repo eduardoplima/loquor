@@ -22,7 +22,7 @@ with the read-only sandbox, never in this repo. Ask before adding any other host
 The rehearsal view (`#rehearsal`) has its own `rehearsal.db` and routes, shares no axis with the
 three modes, and sends script and transcript text for feedback via the shared `claude_cli`.
 The script is seeded once from `LOQUOR_REHEARSAL_SCRIPT` into `rehearsal.db` and edited there
-during pauses; the file is never re-read (delete the `rehearsal_scripts` row to reseed).
+during pauses; the file is never re-read (to reseed, delete the `rehearsal_scripts` row with `PRAGMA foreign_keys=ON`).
 Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
 
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer

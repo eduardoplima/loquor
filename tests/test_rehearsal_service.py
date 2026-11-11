@@ -588,3 +588,24 @@ def test_finish_with_an_unavailable_provider_records_it_without_a_job(tmp_path: 
     assert s.feedback_model == "fake-feedback"
     assert q.jobs == []
     assert fb.requests == []
+
+
+def test_an_edit_of_a_slide_the_seed_lacks_is_unavailable_not_a_crash(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    script_id, _ = svc.working_copy(conn)
+    sid = svc.start(conn, 250)
+    rdb.insert_edit(  # e.g. orphaned by a reseed run with foreign keys off
+        conn,
+        script_id=script_id,
+        session_id=sid,
+        slide_n=99,
+        part=1,
+        elapsed_ms=0,
+        before_text="a",
+        after_text="b",
+    )
+    for call in (svc.working_copy, svc.load_script, svc.download):
+        with pytest.raises(ScriptUnavailable, match="Roteiro vivo inconsistente: .*S99"):
+            call(conn)
+    with pytest.raises(ScriptUnavailable, match="Roteiro vivo inconsistente"):
+        svc.start(conn, 250)

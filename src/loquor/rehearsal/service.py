@@ -150,7 +150,10 @@ class RehearsalService:
         """(working copy id, current script): the seed with the latest edit of each slide,
         across every session of this working copy."""
         working = self._working_script(conn)
-        script = apply_texts(parse_script(working.markdown), db.latest_texts(conn, working.id))
+        try:
+            script = apply_texts(parse_script(working.markdown), db.latest_texts(conn, working.id))
+        except ScriptError as error:
+            raise ScriptUnavailable(f"Roteiro vivo inconsistente: {error}") from error
         return working.id, script
 
     def load_script(self, conn: sqlite3.Connection) -> Script:
@@ -159,7 +162,10 @@ class RehearsalService:
     def download(self, conn: sqlite3.Connection) -> tuple[str, str]:
         """(file name, markdown): the seed file with the current text of each edited slide."""
         working = self._working_script(conn)
-        markdown = render_script(working.markdown, db.latest_texts(conn, working.id))
+        try:
+            markdown = render_script(working.markdown, db.latest_texts(conn, working.id))
+        except ScriptError as error:
+            raise ScriptUnavailable(f"Roteiro vivo inconsistente: {error}") from error
         return Path(working.source_path).name, markdown
 
     def start(self, conn: sqlite3.Connection, pause_threshold_ms: int) -> int:

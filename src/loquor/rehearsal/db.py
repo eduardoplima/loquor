@@ -17,7 +17,9 @@ AnalysisStatus = Literal["pending", "running", "done", "failed"]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rehearsal_scripts (
-    id INTEGER PRIMARY KEY,
+    -- AUTOINCREMENT: a reseeded copy never reuses a deleted id, so edits orphaned by a
+    -- delete run with foreign keys off can never attach to it.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_path TEXT NOT NULL UNIQUE,
     markdown TEXT NOT NULL,
     seeded_at TEXT NOT NULL
@@ -157,12 +159,27 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    _migrate_scripts_autoincrement(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(rehearsal_sessions)")}
     if "script_id" not in cols:
         conn.execute(
             "ALTER TABLE rehearsal_sessions"
             " ADD COLUMN script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL"
         )
+
+
+def _migrate_scripts_autoincrement(conn: sqlite3.Connection) -> None:
+    """An empty `rehearsal_scripts` from before AUTOINCREMENT is recreated with it. One with
+    rows is left alone: reseed it with foreign keys on, so its edits cascade away."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rehearsal_scripts'"
+    ).fetchone()
+    if row is None or "AUTOINCREMENT" in row[0].upper():
+        return
+    if conn.execute("SELECT 1 FROM rehearsal_scripts LIMIT 1").fetchone() is not None:
+        return
+    conn.execute("DROP TABLE rehearsal_scripts")
+    conn.executescript(SCHEMA)
 
 
 def _session(row: sqlite3.Row) -> RehearsalSession:

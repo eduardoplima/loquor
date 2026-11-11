@@ -255,3 +255,62 @@ def test_old_database_without_script_id_is_migrated(tmp_path: Path) -> None:
     assert got is not None and got.script_id is None
     assert "script_id" in {r[1] for r in conn.execute("PRAGMA table_info(rehearsal_sessions)")}
     rdb.connect(path)
+
+
+def test_reseed_after_a_delete_with_foreign_keys_off_gets_a_new_id(tmp_path: Path) -> None:
+    path = tmp_path / "rehearsal.db"
+    conn = rdb.connect(path)
+    old_id = rdb.create_working_script(conn, "/a.md", "# t\n")
+    s1, _ = _two_sessions(conn, old_id)
+    _edit(conn, old_id, s1, 2, 1, "orphan")
+    raw = sqlite3.connect(path)  # what the sqlite3 CLI does: foreign keys off
+    raw.execute("PRAGMA foreign_keys=OFF")
+    raw.execute("DELETE FROM rehearsal_scripts")
+    raw.commit()
+    raw.close()
+    new_id = rdb.create_working_script(conn, "/a.md", "# t\n")
+    assert new_id != old_id
+    assert rdb.latest_texts(conn, new_id) == {}
+
+
+OLD_SCRIPTS_DDL = """
+CREATE TABLE rehearsal_scripts (
+    id INTEGER PRIMARY KEY,
+    source_path TEXT NOT NULL UNIQUE,
+    markdown TEXT NOT NULL,
+    seeded_at TEXT NOT NULL
+);
+"""
+
+
+def _scripts_sql(conn: sqlite3.Connection) -> str:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rehearsal_scripts'"
+    ).fetchone()
+    return str(row[0])
+
+
+def test_empty_scripts_table_without_autoincrement_is_recreated(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_SCRIPTS_DDL)
+    raw.close()
+    conn = rdb.connect(path)
+    assert "AUTOINCREMENT" in _scripts_sql(conn)
+    rdb.connect(path)
+
+
+def test_scripts_table_with_rows_is_left_alone(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_SCRIPTS_DDL)
+    raw.execute(
+        "INSERT INTO rehearsal_scripts (source_path, markdown, seeded_at)"
+        " VALUES ('/a.md', '# t', 'x')"
+    )
+    raw.commit()
+    raw.close()
+    conn = rdb.connect(path)
+    assert "AUTOINCREMENT" not in _scripts_sql(conn)
+    ws = rdb.get_working_script(conn, "/a.md")
+    assert ws is not None and ws.markdown == "# t"

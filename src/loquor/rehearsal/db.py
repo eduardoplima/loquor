@@ -448,10 +448,13 @@ def insert_edit(
     return cur.lastrowid
 
 
-def any_session_recording(conn: sqlite3.Connection) -> bool:
+def any_session_recording(conn: sqlite3.Connection, since: str) -> bool:
+    """A take still recording that started after `since` (an ISO local time, as `_now`)."""
     return (
         conn.execute(
-            "SELECT 1 FROM rehearsal_sessions WHERE status = 'recording' LIMIT 1"
+            "SELECT 1 FROM rehearsal_sessions WHERE status = 'recording' AND started_at > ?"
+            " LIMIT 1",
+            (since,),
         ).fetchone()
         is not None
     )

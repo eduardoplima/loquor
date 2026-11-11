@@ -664,6 +664,23 @@ def test_edit_script_slide_refused_while_a_take_records(tmp_path: Path) -> None:
     assert svc.load_script(conn).slides[1].text == "Depois do abandono."
 
 
+def test_edit_script_slide_ignores_a_stale_recording_take(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = rdb.create_session(conn, pause_threshold_ms=250, script_json="{}", script_path=None)
+    conn.execute(
+        "UPDATE rehearsal_sessions SET started_at = '2026-01-01T00:00:00' WHERE id = ?", (sid,)
+    )
+    svc.edit_script_slide(conn, 2, "Depois de uma aba morta.")
+    assert svc.load_script(conn).slides[1].text == "Depois de uma aba morta."
+
+
+def test_edit_script_slide_refused_by_a_fresh_recording_take(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    rdb.create_session(conn, pause_threshold_ms=250, script_json="{}", script_path=None)
+    with pytest.raises(RehearsalConflict, match=TAKE_IN_PROGRESS):
+        svc.edit_script_slide(conn, 2, "Durante.")
+
+
 def test_edit_script_slide_without_a_script_is_unavailable(tmp_path: Path) -> None:
     svc, conn, _ = make(tmp_path, use_default_script=False)
     with pytest.raises(ScriptUnavailable):

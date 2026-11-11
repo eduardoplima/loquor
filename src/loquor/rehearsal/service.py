@@ -11,6 +11,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,8 @@ class InvalidText(Exception):
 
 SAME_TEXT = "texto igual ao atual"
 TAKE_IN_PROGRESS = "Há um ensaio em andamento."
+# A full talk is 35 min: a take still "recording" after 3 h is a tab that died.
+TAKE_WINDOW = timedelta(hours=3)
 
 
 @dataclass(frozen=True)
@@ -214,7 +217,8 @@ class RehearsalService:
     def edit_script_slide(self, conn: sqlite3.Connection, slide_n: int, text: str) -> EditReceipt:
         """Stores a slide text typed in the review view, with no take running. It belongs
         to no session: the next take snapshots it, and no report lists it as an edit."""
-        if db.any_session_recording(conn):
+        since = (datetime.now() - TAKE_WINDOW).isoformat(timespec="seconds")
+        if db.any_session_recording(conn, since):
             raise RehearsalConflict(TAKE_IN_PROGRESS)
         script_id, script = self.working_copy(conn)
         slide = next((s for s in script.slides if s.n == slide_n), None)

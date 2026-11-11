@@ -99,6 +99,7 @@ interface Mock {
   segments: SegmentMeta[];
   edits: EditBody[];
   slideEdits: { slide_n: number; text: string }[];
+  latest: Record<number, string>; // the server's text per slide after the review's saves
   calls: string[];
 }
 
@@ -108,7 +109,8 @@ test.beforeEach(() => {
 });
 
 async function mock(page: Page): Promise<Mock> {
-  const seen: Mock = { segments: [], edits: [], slideEdits: [], calls: [] };
+  const latest = Object.fromEntries(script.slides.map((s) => [s.n, s.text]));
+  const seen: Mock = { segments: [], edits: [], slideEdits: [], latest, calls: [] };
   await page.route("**/rehearsal-deck/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: deckHtml }),
   );
@@ -120,7 +122,8 @@ async function mock(page: Page): Promise<Mock> {
     const json = (data: unknown, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
 
-    if (key === "GET /api/rehearsal/script") return json(script);
+    if (key === "GET /api/rehearsal/script")
+      return json({ ...script, slides: script.slides.map((s) => ({ ...s, text: latest[s.n] })) });
     if (key === "GET /api/rehearsal/sessions") return json([]);
     if (key === "POST /api/rehearsal/sessions") return json({ id: 9, script }, 201);
     if (key === "POST /api/rehearsal/sessions/9/segments") {
@@ -151,8 +154,12 @@ async function mock(page: Page): Promise<Mock> {
       const body = request.postDataJSON() as { text: string };
       if (busyTake) return json({ detail: "Há um ensaio em andamento." }, 409);
       if (/^## /m.test(body.text))
-        return json({ detail: "o texto não pode ter linha começando com '## ' nem uma linha '---'" }, 422);
-      if (body.text === script.slides[slide_n - 1].text) return json({ detail: "texto igual ao atual" }, 409);
+        return json(
+          { detail: "Texto inválido: o texto não pode ter linha começando com '## ' nem uma linha '---'." },
+          422,
+        );
+      if (body.text === latest[slide_n]) return json({ detail: "texto igual ao atual" }, 409);
+      latest[slide_n] = body.text;
       seen.slideEdits.push({ slide_n, text: body.text });
       const words = body.text.split(/\s+/).filter(Boolean).length;
       return json({ edit_id: 100 + seen.slideEdits.length, slide_n, text: body.text, word_count: words });
@@ -523,11 +530,16 @@ test("review page: every slide with its text, blur saves, Ctrl+Enter saves, Esc 
   await field.press("Escape");
   await expect(field).toHaveValue("Terceira versão.");
   await field.blur();
-  expect(seen.slideEdits).toHaveLength(2);
   // Unchanged text after a reload: nothing is sent.
   await rows.nth(0).locator("textarea").fill(`  ${script.slides[0].text}  `);
   await rows.nth(0).locator("textarea").blur();
-  expect(seen.calls.filter((c) => c.startsWith("PUT")).length).toBe(2);
+  // A later save lands only after anything those two blurs might have sent.
+  const last = rows.nth(2).locator("textarea.script-text");
+  await last.fill("Obrigado a todos.");
+  await last.blur();
+  await expect.poll(() => seen.slideEdits.length).toBe(3);
+  expect(seen.slideEdits.at(-1)).toEqual({ slide_n: 3, text: "Obrigado a todos." });
+  expect(seen.calls.filter((c) => c.startsWith("PUT")).length).toBe(3);
 });
 
 test("review page: refusals keep the text and show why", async ({ page }) => {
@@ -551,6 +563,23 @@ test("review page: refusals keep the text and show why", async ({ page }) => {
   busyTake = false;
   await field.press("Control+Enter");
   await expect(row.locator(".script-saved")).toHaveText(/✓ salvo/);
+});
+
+test("review page: a text the server already holds counts as saved", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#rehearsal-script");
+  const row = page.locator(".script-row").nth(1);
+  const field = row.locator("textarea.script-text");
+  await expect(field).toHaveValue("Usei um método simples.");
+  seen.latest[2] = "Salvo em outra aba."; // the server moved on since this page loaded
+  await field.fill("Salvo em outra aba.");
+  await field.blur();
+  await expect(row.locator(".script-saved")).toHaveText(/✓ salvo \d\d:\d\d/);
+  await expect(field).toHaveValue("Salvo em outra aba.");
+  await expect(field).toBeEnabled();
+  await expect(row.locator(".script-words")).toHaveText("4");
+  expect(seen.slideEdits).toEqual([]);
+  expect(seen.calls).toContain("PUT /api/rehearsal/script/slides/2");
 });
 
 test("review page: the setup link leads there and the take is untouched", async ({ page }) => {

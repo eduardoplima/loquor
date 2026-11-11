@@ -50,12 +50,16 @@ same living script.
 
 `rehearsal_slide_edits.session_id` becomes nullable. An edit made in the review view has
 `session_id NULL`, `part 0`, `elapsed_ms 0`. SQLite cannot drop NOT NULL in place, so
-`db._migrate` gains `_migrate_edits_nullable_session`: when the stored `CREATE TABLE` of
-`rehearsal_slide_edits` still says `session_id INTEGER NOT NULL`, rebuild the table (create
-`rehearsal_slide_edits_new` with the new definition, copy all rows, drop the old, rename,
-recreate the index), inside the existing migration transaction. The `SCHEMA` constant is
-updated to the nullable form so fresh databases need no migration. `SlideEdit.session_id`
-becomes `int | None`. `insert_edit` takes `session_id: int | None`.
+`db._migrate` gains `_migrate_edits_nullable_session`: when `PRAGMA table_info` reports
+`notnull = 1` for `session_id`, rebuild the table (create `rehearsal_slide_edits_new` with the
+new definition, copy all rows, drop the old, rename, recreate the index). No table references
+`rehearsal_slide_edits`, so dropping it with `PRAGMA foreign_keys = ON` (as `open_connection`
+sets it) cascades nothing; the rebuild runs in one `BEGIN IMMEDIATE` block like the existing
+`_migrate_scripts_autoincrement`. The `SCHEMA` constant is updated to the nullable form so
+fresh databases need no migration. `SlideEdit.session_id` becomes `int | None`; `insert_edit`
+takes `session_id: int | None`. The only readers of edit rows are `list_edits` (by session id,
+so a NULL row never reaches `report.py`) and `latest_texts` (ignores the session); the builder
+re-checks with `grep -n session_id src/loquor/rehearsal/*.py` before relying on that.
 
 `latest_texts` is unchanged (it never looked at the session). `list_edits(conn, session_id)`
 is unchanged: a session's log is still only its own edits, so the report of a take sees nothing
@@ -68,8 +72,12 @@ edit, including review-view ones.
 ### Service
 
 `RehearsalService.edit_script_slide(conn, slide_n, text) -> EditReceipt` (same receipt type as
-`edit_slide`): resolves `working_copy(conn)`, finds the slide (404 `RehearsalNotFound` if
-`slide_n` is not in the script), normalises (`InvalidText` on `ScriptError` or empty), refuses
+`edit_slide`): refuses with `RehearsalConflict(TAKE_IN_PROGRESS)` ("Há um ensaio em andamento.")
+while any session has status `recording` (my call: a take's `before_text` is computed from its
+own snapshot and edits, so a review edit landing mid-take would be invisible to that take's
+report yet win `latest_texts` by id; refusing keeps the two paths from interleaving, and the
+view says so instead of saving); then resolves `working_copy(conn)`, finds the slide (404
+`RehearsalNotFound` if `slide_n` is not in the script), normalises (`InvalidText` on `ScriptError` or empty), refuses
 the unchanged text with `RehearsalConflict(SAME_TEXT)`, inserts the edit with
 `session_id=None, part=0, elapsed_ms=0, before_text=<current text>`. The common body of
 `edit_slide` and `edit_script_slide` (normalise, empty check, same-text check, insert, receipt)
@@ -95,7 +103,7 @@ current text of every slide. The view needs no new read route.
 - Entry point: a link "Revisar roteiro" in `#rehearsal-setup`, next to the download link.
 - New module `frontend/src/rehearsalScriptView.ts`, `renderScriptReview(container, script,
   deckAvailable, actions: { save(slide_n, text): Promise<EditReceipt> })`. It owns the markup:
-  a header (`script.title`, `N slides`, total ⏱ as `m:ss`, the download link `DOWNLOAD_URL`),
+  a header (`script.title`, `N slides`, `script.total_target_s` as `m:ss`, the download link `DOWNLOAD_URL`),
   then one `<section class="script-row" data-slide="n">` per slide:
   - left: `<div class="script-thumb">` holding an `<iframe tabindex="-1" title="Slide n">`
     whose `src` is set only when the row enters the viewport (`IntersectionObserver`,
@@ -118,10 +126,13 @@ current text of every slide. The view needs no new read route.
     the status shows the refusal (`BLOCK_BREAKING_LINE` / "O texto não pode ficar vazio.")
     in red and the text stays; otherwise `actions.save(n, normalised)` is called with the
     field disabled, then the saved text, word count and status "✓ salvo HH:MM" (local time)
-    are set from the receipt. A 409 (`SAME_TEXT`) counts as saved (the server already has it).
-    Any other error shows its message in red and keeps the text; blur again or Ctrl+Enter
-    retries.
-  - Esc restores the textarea to the saved text and clears the status.
+    are set from the receipt. A 409 whose `detail` equals `SAME_TEXT` ("texto igual ao atual",
+    exported from `rehearsalApi.ts` as the duplicate-segment text is) counts as saved: the
+    server already has it. Any other error (including the 409 "Há um ensaio em andamento.")
+    shows its message in red and keeps the text; blur again or Ctrl+Enter retries, and a
+    repeated failure repeats the message (no backoff: each attempt is the user's).
+  - Esc restores the textarea to the saved text and clears the status; the blur that follows
+    finds the text unchanged and does nothing. Keys are ignored while the field is disabled.
   - A save in flight blocks a second save of the same slide (the field is disabled); other
     slides are independent.
 - `rehearsal.ts`: `show("script")` loads the script (`getScript`), checks the deck, hides
@@ -136,10 +147,12 @@ current text of every slide. The view needs no new read route.
 ### Tests
 
 - `tests/test_rehearsal_db.py`: nullable `session_id` round-trip; an old database with
-  `NOT NULL` is rebuilt keeping its rows and the index; `latest_texts` orders a review edit
+  `NOT NULL` is rebuilt keeping its rows and the index, with foreign keys on, and `connect`
+  stays idempotent on the rebuilt file; `latest_texts` orders a review edit
   after an older session edit by id.
 - `tests/test_rehearsal_service.py`: `edit_script_slide` records before/after, refuses
-  empty, invalid and unchanged text, 404 on a slide outside the script; a take started after a
+  empty, invalid and unchanged text, 409 while a session is recording (and accepts once it is
+  finished or abandoned), 404 on a slide outside the script; a take started after a
   review edit snapshots the new text and its report lists no edits.
 - `tests/test_rehearsal_api.py`: the PUT route happy path and the four error codes.
 - `frontend/src/rehearsalScriptView.test.ts` (vitest, jsdom): render, blur save, Ctrl+Enter
@@ -156,3 +169,11 @@ and add milestone R3. No new env var.
 
 Row auto-sizing of the textarea; exact spacing; whether the observer unloads frames that leave
 the viewport (not required); the HH:MM formatter (reuse `shortDate`'s padding helper or inline).
+
+## Calls made after the builder check
+
+- A review-view save is refused (409) while a take is recording. Reason above.
+- Migration detection via `PRAGMA table_info` `notnull`, not text matching.
+- The 409 for unchanged text is told apart by its `detail` string, as the client already does
+  for duplicate segments; no error-code field is added.
+- Retry on every blur after a failed save, no backoff.

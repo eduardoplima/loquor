@@ -87,7 +87,7 @@ moves into one private helper so the rules cannot drift.
 
 `PUT /api/rehearsal/script/slides/{slide_n}` with body `{text: str}` → 200
 `{edit_id, slide_n, text, word_count}`. Errors map as the pause-edit route does: 422
-`InvalidText`, 409 `RehearsalConflict`, 404 `RehearsalNotFound`, 503 `ScriptUnavailable`.
+`InvalidText`, 409 `RehearsalConflict`, 404 `RehearsalNotFound` and `ScriptUnavailable` (as `_http` already maps it).
 PUT because the client states the slide's new text; the server records the delta.
 
 `GET /api/rehearsal/script` is unchanged and is what the view loads: `Script` with the

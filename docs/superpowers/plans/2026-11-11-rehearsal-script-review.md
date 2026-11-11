@@ -138,7 +138,7 @@ git commit -m "rehearsal: slide edits may belong to no session"
 
 **Interfaces:**
 - Consumes: Task 1 `insert_edit(session_id=None)`.
-- Produces: `TAKE_IN_PROGRESS = "Há um ensaio em andamento."`; `RehearsalService.edit_script_slide(conn, slide_n: int, text: str) -> EditReceipt`; `db.any_session_recording(conn) -> bool`; route `PUT /api/rehearsal/script/slides/{slide_n}` body `{"text": str}` → 200 `{edit_id, slide_n, text, word_count}`; errors 422 / 409 / 404 / 503 via the existing `_http`.
+- Produces: `TAKE_IN_PROGRESS = "Há um ensaio em andamento."`; `RehearsalService.edit_script_slide(conn, slide_n: int, text: str) -> EditReceipt`; `db.any_session_recording(conn) -> bool`; route `PUT /api/rehearsal/script/slides/{slide_n}` body `{"text": str}` → 200 `{edit_id, slide_n, text, word_count}`; errors 422 / 409 / 404 (not found and script unavailable alike, as `_http` already maps them) via the existing `_http`.
 
 - [ ] **Step 1: Write the failing service tests** (append to `tests/test_rehearsal_service.py`; `make` and `FIXTURE` exist; import `TAKE_IN_PROGRESS` from the service)
 
@@ -239,7 +239,7 @@ def test_put_script_slide_errors(tmp_path: Path) -> None:
         client.post(f"/api/rehearsal/sessions/{sid}/finish")
         assert put_slide(client, 2, "Depois.").status_code == 200
     with make_client(tmp_path / "noscript", script=False) as client:
-        assert put_slide(client, 2, "Texto.").status_code == 503
+        assert put_slide(client, 2, "Texto.").status_code == 404
 ```
 
 - [ ] **Step 3: Run them to verify they fail**

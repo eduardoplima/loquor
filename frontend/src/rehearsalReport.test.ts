@@ -163,6 +163,7 @@ describe("slidesHtml", () => {
     expect(h).toContain('<button class="rehearsal-reanalyze" type="button" data-segment="21">Reprocessar</button>');
     expect(h).toContain('data-segment="23"');
     expect(h).not.toContain('data-segment="22"');
+    expect(h.match(/data-segment="21"/g)).toHaveLength(1); // the status cell only, not the texts row
     expect(slidesHtml(report())).not.toContain("rehearsal-reanalyze");
   });
   it("says sem transcrição for failed analysis and analisando for pending", () => {

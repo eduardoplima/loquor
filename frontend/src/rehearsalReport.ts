@@ -66,11 +66,12 @@ function reanalyzeButtons(s: SlideReport): string {
     .join(" ");
 }
 
-function statusText(s: SlideReport): string {
+/** The slide's status; the Reprocessar buttons only where asked, so each shows once. */
+function statusText(s: SlideReport, buttons = true): string {
   // No segment at all (never reached, or its upload was lost) is not the same as passing over it.
   if (s.analysis_status === "none") return "não gravado";
   if (s.metrics.skipped) return "pulado";
-  if (s.analysis_status === "failed") return `sem transcrição ${reanalyzeButtons(s)}`;
+  if (s.analysis_status === "failed") return buttons ? `sem transcrição ${reanalyzeButtons(s)}` : "sem transcrição";
   if (s.analysis_status === "pending" || s.analysis_status === "running") return "analisando…";
   return "";
 }
@@ -97,7 +98,7 @@ function textsRowHtml(s: SlideReport): string {
   const final = s.edited ? `${note}${paragraphs(s.text_after)}` : '<p class="muted">sem edição nesta tomada</p>';
   const spoken = s.transcript
     ? `<p class="spoken">${escapeHtml(s.transcript)}</p>`
-    : `<p class="muted">${statusText(s) || "—"}</p>`;
+    : `<p class="muted">${statusText(s, false) || "—"}</p>`;
   return `<tr class="texts"><td></td><td colspan="10"><div class="texts-grid"><div><h5>Antes do ensaio</h5>${paragraphs(s.text_before)}</div><div><h5>Roteiro final</h5>${final}</div><div><h5>O que você disse</h5>${spoken}</div></div></td></tr>`;
 }
 

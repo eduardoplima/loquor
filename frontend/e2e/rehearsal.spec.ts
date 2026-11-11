@@ -17,9 +17,14 @@ const script = {
 const pauses = { count: 1, total_ms: 600, mean_ms: 600, max_ms: 600, per_minute: 2, histogram: [] };
 
 function slideReport(n: number, title: string, skipped: boolean) {
+  const edited = n === 2; // slide 2 was edited once in the take, 1:01 in
   return {
     title,
     transcript: skipped ? null : "bom dia a todos",
+    text_before: script.slides[n - 1].text,
+    text_after: edited ? `${script.slides[n - 1].text} Mais uma frase.` : script.slides[n - 1].text,
+    edited,
+    edits: edited ? [{ id: 1, part: 1, elapsed_ms: 61000, created_at: "2026-11-09T10:01:01" }] : [],
     analysis_status: "done",
     segments: [{ id: n, part: 1, analysis_status: "done" }], // a skipped slide was still recorded
     timeline: skipped ? [] : [{ kind: "speech", start_ms: 0, end_ms: 4000 }],
@@ -28,7 +33,9 @@ function slideReport(n: number, title: string, skipped: boolean) {
       words_scripted: 7, words_spoken: skipped ? 0 : 7,
       wpm_total: skipped ? null : 110, wpm_speaking: skipped ? null : 125,
       spoken_ratio: skipped ? null : 0.9, phonation_ratio: skipped ? null : 0.8,
-      articulation_nuclei_per_s: skipped ? null : 4, pauses, long_pauses: [],
+      articulation_nuclei_per_s: skipped ? null : 4,
+      speech_rate_nuclei_per_s: skipped ? null : 3.5, mean_run_nuclei: skipped ? null : 6,
+      runs: skipped ? 0 : 2, nuclei: skipped ? 0 : 12, pauses, long_pauses: [],
       leading_silence_ms: 0, trailing_silence_ms: 0, skipped, analysed: !skipped, recorded: true,
       speech_ms: skipped ? 0 : 4000, window_ms: skipped ? 0 : 4000,
     },
@@ -42,11 +49,12 @@ const report = {
   status: "finished",
   threshold_ms: 250,
   analysis_pending: 0,
+  slides_edited: 1,
   slides: [slideReport(1, "Abertura", false), slideReport(2, "Método", true), slideReport(3, "Conclusão", false)],
   checkpoints: [{ slide_n: 2, planned_s: 30, actual_s: 28, delta_s: -2 }],
   totals: {
     target_s: 75, actual_s: 56, delta_s: -19, words_scripted: 15, words_spoken: 11,
-    wpm_total: 110, phonation_ratio: 0.8, pauses,
+    wpm_total: 110, phonation_ratio: 0.8, speech_rate_nuclei_per_s: 3.5, mean_run_nuclei: 6, runs: 4, pauses,
     crutch_words: {}, crutch_caveat: "Contagem aproximada.",
   },
   feedback_status: "done",
@@ -80,13 +88,21 @@ interface SegmentMeta {
   client_ended_ms: number | null;
 }
 
+interface EditBody {
+  slide_n: number;
+  part: number;
+  elapsed_ms: number;
+  text: string;
+}
+
 interface Mock {
   segments: SegmentMeta[];
+  edits: EditBody[];
   calls: string[];
 }
 
 async function mock(page: Page): Promise<Mock> {
-  const seen: Mock = { segments: [], calls: [] };
+  const seen: Mock = { segments: [], edits: [], calls: [] };
   await page.route("**/rehearsal-deck/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: deckHtml }),
   );
@@ -115,6 +131,16 @@ async function mock(page: Page): Promise<Mock> {
         capture_verification: { ok: true, problems: [] },
       });
     }
+    if (key === "POST /api/rehearsal/sessions/9/edits") {
+      const body = request.postDataJSON() as EditBody;
+      if (/^## /m.test(body.text))
+        return json({ detail: "o texto não pode ter linha começando com '## ' nem uma linha '---'" }, 422);
+      seen.edits.push(body);
+      const words = body.text.split(/\s+/).filter(Boolean).length;
+      return json({ edit_id: seen.edits.length, slide_n: body.slide_n, text: body.text, word_count: words }, 201);
+    }
+    if (key === "GET /api/rehearsal/script/download")
+      return route.fulfill({ status: 200, contentType: "text/markdown", body: "# x" });
     if (key === "POST /api/rehearsal/sessions/9/finish") return json({ ok: true });
     if (key === "POST /api/rehearsal/sessions/9/abandon") return json({ ok: true });
     if (key === "GET /api/rehearsal/sessions/9/report") return json(report);
@@ -153,7 +179,9 @@ test("a full take: start, three slides, pause once, finish, report", async ({ pa
   await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#rehearsal-script h2")).toHaveText("S3 — Conclusão");
-  await page.keyboard.press("Space");
+  await page.keyboard.press("Space"); // pausing opens the slide's editor
+  await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "editing");
+  await page.keyboard.press("Escape"); // unchanged: nothing is sent
   await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "paused");
   await page.keyboard.press("Space");
   await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "recording");
@@ -162,7 +190,9 @@ test("a full take: start, three slides, pause once, finish, report", async ({ pa
   await expect(page).toHaveURL(/#rehearsal-report=9$/);
   const reportEl = page.locator("#rehearsal-report");
   await expect(reportEl).toContainText("pulado");
-  expect((await reportEl.innerText()).match(/pulado/g)).toHaveLength(1);
+  // One skipped slide: its row says so, and so does its "O que você disse" cell.
+  await expect(reportEl.locator("table.slides tr.texts").filter({ hasText: "pulado" })).toHaveCount(1);
+  expect((await reportEl.innerText()).match(/pulado/g)).toHaveLength(2);
   await expect(reportEl.locator(".coverage-completa")).toBeVisible();
 
   expect(seen.segments.map(({ slide_n, part }) => ({ slide_n, part }))).toEqual([
@@ -172,6 +202,7 @@ test("a full take: start, three slides, pause once, finish, report", async ({ pa
     { slide_n: 3, part: 2 },
   ]);
   expect(seen.calls).toContain("POST /api/rehearsal/sessions/9/finish");
+  expect(seen.calls).not.toContain("POST /api/rehearsal/sessions/9/edits");
 });
 
 test("Esc twice finishes the take", async ({ page }) => {
@@ -241,6 +272,155 @@ test("Reprocessar queues a failed segment again and the report catches up", asyn
   await expect(button).toHaveCount(0);
   await expect(page.locator("#rehearsal-report")).not.toContainText("sem transcrição");
   expect(seen.calls).toContain("POST /api/rehearsal/sessions/9/segments/41/reanalyze");
+});
+
+const phase = (page: Page) => expect(page.locator("#rehearsal"));
+const editor = (page: Page) => page.locator("#rehearsal-editor");
+
+/** Start the take and pause on S1: the editor opens, focused, with S1's text. */
+async function pauseIntoEditor(page: Page): Promise<void> {
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "editing");
+  await expect(editor(page)).toBeFocused();
+}
+
+test("pause, edit the slide text, resume, finish: the edit is sent and the report shows it", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
+
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "editing");
+  await expect(editor(page)).toBeFocused();
+  await expect(editor(page)).toHaveValue("Usei um método simples.");
+  await expect(page.locator("#rehearsal-status")).toContainText("Pausado · editando. Esc sai da edição.");
+  await page.keyboard.type(" Mais uma frase.");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await expect(editor(page)).toBeVisible();
+
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await expect(editor(page)).toHaveCount(0);
+  await expect(page.locator("#rehearsal-script")).toContainText("Usei um método simples. Mais uma frase.");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#rehearsal-script h2")).toHaveText("S3 — Conclusão");
+  await page.keyboard.press("ArrowRight");
+
+  await expect(page).toHaveURL(/#rehearsal-report=9$/);
+  expect(seen.edits.map(({ slide_n, part, text }) => ({ slide_n, part, text }))).toEqual([
+    { slide_n: 2, part: 1, text: "Usei um método simples. Mais uma frase." },
+  ]);
+  expect(seen.edits[0].elapsed_ms).toBeGreaterThanOrEqual(0);
+  const editAt = seen.calls.indexOf("POST /api/rehearsal/sessions/9/edits");
+  const segmentPosts = seen.calls
+    .map((call, i) => (call === "POST /api/rehearsal/sessions/9/segments" ? i : -1))
+    .filter((i) => i >= 0);
+  const s2Part1 = segmentPosts[seen.segments.findIndex((s) => s.slide_n === 2 && s.part === 1)];
+  expect(editAt).toBeGreaterThan(s2Part1);
+  expect(editAt).toBeLessThan(seen.calls.indexOf("POST /api/rehearsal/sessions/9/finish"));
+
+  const reportEl = page.locator("#rehearsal-report");
+  await expect(reportEl.locator(".texts-grid")).toHaveCount(3);
+  await expect(reportEl.locator(".texts-grid").first()).toContainText("Antes do ensaio");
+  await expect(reportEl.locator(".texts-grid").first()).toContainText("Roteiro final");
+  await expect(reportEl.locator(".texts-grid").first()).toContainText("O que você disse");
+  await expect(reportEl).toContainText("1 slide editado nesta tomada");
+  await expect(reportEl.locator(".edited-note")).toHaveText("Editado 1× (aos 1:01, parte 1)");
+  await expect(reportEl.locator('a[download][href$="/api/rehearsal/script/download"]')).toHaveCount(1);
+});
+
+test("a blank edit is not saved and the previous text stays", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await pauseIntoEditor(page);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await expect(editor(page)).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await expect(page.locator("#rehearsal-status")).toContainText("Texto vazio: edição não salva.");
+  await expect(editor(page)).toHaveValue("Bom dia a todos.\n\nVou começar agora.");
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await expect(page.locator("#rehearsal-script")).toContainText("Vou começar agora.");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/#rehearsal-report=9$/);
+  expect(seen.edits).toEqual([]);
+  expect(seen.calls).not.toContain("POST /api/rehearsal/sessions/9/edits");
+});
+
+test("a text with a block-breaking line is refused and the editor stays open", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await pauseIntoEditor(page);
+  await page.keyboard.type("\n## S9");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#rehearsal-status")).toContainText("## ");
+  await phase(page).toHaveAttribute("data-phase", "editing");
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).toBeFocused();
+
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Texto novo.");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await page.locator("#rehearsal-finish").click();
+  await expect(page).toHaveURL(/#rehearsal-report=9$/);
+  expect(seen.edits.map(({ slide_n, part, text }) => ({ slide_n, part, text }))).toEqual([
+    { slide_n: 1, part: 1, text: "Texto novo." },
+  ]);
+});
+
+test("pausing the same slide twice edits the latest text with part 2", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await pauseIntoEditor(page);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Primeiro.");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "editing");
+  await expect(editor(page)).toHaveValue("Primeiro.");
+  await page.keyboard.type(" Segundo.");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+
+  await expect(page).toHaveURL(/#rehearsal-report=9$/);
+  expect(seen.edits.map(({ slide_n, part, text }) => ({ slide_n, part, text }))).toEqual([
+    { slide_n: 1, part: 1, text: "Primeiro." },
+    { slide_n: 1, part: 2, text: "Primeiro. Segundo." },
+  ]);
+  for (const e of seen.edits) expect(e.elapsed_ms).toBeGreaterThanOrEqual(0);
+});
+
+test("Esc inside the textarea never counts toward finishing", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await pauseIntoEditor(page);
+  await page.keyboard.press("Escape"); // inside the textarea: leaves the edit only
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await page.keyboard.press("Escape"); // on the window: arms the finish guard
+  await expect(page.locator("#rehearsal-status")).toContainText("Esc de novo");
+  await page.waitForTimeout(2500); // the guard lapses
+  await page.keyboard.press("Escape"); // arms again, does not finish
+  await expect(page.locator("#rehearsal-status")).toContainText("Esc de novo");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  expect(seen.calls).not.toContain("POST /api/rehearsal/sessions/9/finish");
 });
 
 async function deckTitle(page: Page): Promise<string | undefined> {

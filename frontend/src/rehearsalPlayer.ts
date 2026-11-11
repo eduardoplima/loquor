@@ -73,6 +73,13 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
   const audio = root.querySelector<HTMLAudioElement>(".rehearsal-audio")!;
   let index = 0;
   let disposed = false;
+  /** Load failures skipped over, kept in front of the label until the item played after
+   * them ends or the listener jumps elsewhere. */
+  let failures: string[] = [];
+
+  const showLabel = (text: string) => {
+    label.textContent = [...failures, text].filter(Boolean).join(" ");
+  };
 
   if (!playlist.length) {
     button.disabled = true;
@@ -90,7 +97,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
     const item = playlist[index];
     if (!item || disposed) return;
     if (audio.getAttribute("src") !== item.url) audio.src = item.url;
-    label.textContent = playerLabel(playlist, index, audio.currentTime * 1000);
+    showLabel(playerLabel(playlist, index, audio.currentTime * 1000));
     audio.play().catch(() => {
       // A load failure arrives as an `error` event; a refused play leaves the player paused.
     });
@@ -115,16 +122,17 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
   audio.addEventListener("pause", showButton);
   audio.addEventListener("timeupdate", () => {
     if (playlist[index] && audio.getAttribute("src") === playlist[index].url)
-      label.textContent = playerLabel(playlist, index, audio.currentTime * 1000);
+      showLabel(playerLabel(playlist, index, audio.currentTime * 1000));
   });
   audio.addEventListener("ended", () => {
-    if (advance()) label.textContent = "";
+    failures = [];
+    if (advance()) showLabel("");
     showButton();
   });
   audio.addEventListener("error", () => {
     if (disposed || !playlist[index]) return;
-    label.textContent = `Falha ao carregar o áudio do S${playlist[index].slide_n}.`;
-    advance();
+    failures.push(`Falha ao carregar o áudio do S${playlist[index].slide_n}.`);
+    if (advance()) showLabel(""); // the last item: the notice alone
     showButton();
   });
 
@@ -132,6 +140,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
     playSlide(slide_n) {
       const i = firstIndexOfSlide(playlist, slide_n);
       if (i < 0) return;
+      failures = [];
       index = i;
       if (audio.getAttribute("src") === playlist[i].url) audio.currentTime = 0;
       play();

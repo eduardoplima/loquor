@@ -73,7 +73,7 @@ const report = {
 /** 16 kHz mono 16-bit silence. Ten seconds, so a take is still playing when the report
  * re-renders and the pause click meets a playing player, never one that already ended. */
 function silentWav(seconds = 10): Buffer {
-  const data = 16000 * 2 * seconds;
+  const data = Math.round(16000 * seconds) * 2;
   const wav = Buffer.alloc(44 + data);
   wav.write("RIFF", 0, "ascii");
   wav.writeUInt32LE(36 + data, 4);
@@ -653,4 +653,29 @@ test("the review link is in the header on the report and the review page links b
   await page.locator("#rehearsal-script-review a[href='#rehearsal']").click();
   await expect(page).toHaveURL(/#rehearsal$/);
   await expect(page.locator("#rehearsal-start")).toBeVisible();
+});
+
+test("the player skips a segment that fails to load, says so, and chains on ended", async ({ page }) => {
+  await mock(page);
+  await page.route("**/api/rehearsal/sessions/9/segments/1/audio", (route) =>
+    route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ detail: "sem áudio" }) }),
+  );
+  // A short S2, so it ends on its own (the mocked route serves no ranges, so no seeking).
+  await page.route("**/api/rehearsal/sessions/9/segments/2/audio", (route) =>
+    route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav(1.5) }),
+  );
+  await page.goto("/#rehearsal-report=9");
+  const player = page.locator("#rehearsal-report .rehearsal-player");
+  const audio = player.locator("audio");
+  await page.locator("#rehearsal-report .rehearsal-play").click();
+  await expect(audio).toHaveAttribute("src", /\/segments\/2\/audio$/);
+  await expect(player.locator(".rehearsal-player-label")).toContainText("Falha ao carregar o áudio do S1.");
+  await expect(player.locator(".rehearsal-player-label")).toContainText("Tocando S2 — Método");
+  // The notice stays while S2 plays, past its first timeupdates.
+  await expect.poll(() => audio.evaluate((a) => (a as HTMLAudioElement).currentTime)).toBeGreaterThan(0.3);
+  await expect(player.locator(".rehearsal-player-label")).toContainText("Falha ao carregar o áudio do S1.");
+  // S2 ends: the player moves on to S3 and the notice goes.
+  await expect(audio).toHaveAttribute("src", /\/segments\/3\/audio$/);
+  await expect(player.locator(".rehearsal-player-label")).toContainText("Tocando S3 — Conclusão");
+  await expect(player.locator(".rehearsal-player-label")).not.toContainText("Falha");
 });

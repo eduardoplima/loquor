@@ -24,7 +24,7 @@ import {
   type RehearsalReport,
   type Script,
 } from "./rehearsalApi";
-import { formatClock, renderRehearsalReport, sessionRowHtml } from "./rehearsalReport";
+import { clearRehearsalReport, formatClock, renderRehearsalReport, sessionRowHtml } from "./rehearsalReport";
 import {
   initialRehearsalState,
   transition,
@@ -75,6 +75,7 @@ export function initRehearsal(): RehearsalViewHandle {
   const controlsEl = el("rehearsal-controls");
   const reportEl = el("rehearsal-report");
   const reviewEl = el("rehearsal-script-review");
+  const reviewLink = el("rehearsal-review");
   const summaryEl = document.createElement("p");
   summaryEl.id = "rehearsal-summary";
   summaryEl.className = "muted";
@@ -82,7 +83,7 @@ export function initRehearsal(): RehearsalViewHandle {
   sessionsEl.id = "rehearsal-sessions";
   sessionsEl.className = "rehearsal-sessions";
   // The links under the summary.
-  setupEl.append(summaryEl, el("rehearsal-download"), el("rehearsal-review"), sessionsEl);
+  setupEl.append(summaryEl, el("rehearsal-download"), sessionsEl);
 
   const recorder = new PcmRecorder();
   let state: RehearsalState = initialRehearsalState;
@@ -154,6 +155,7 @@ export function initRehearsal(): RehearsalViewHandle {
     section.dataset.phase = phase;
     reportEl.hidden = !viewingReport;
     reviewEl.hidden = !viewingScript;
+    reviewLink.hidden = busy(); // in the header: setup, report and sessions list, never a take
     const away = viewingReport || viewingScript; // the take's parts stay out of sight
     setupEl.hidden = away || phase !== "ready";
     takeEl.hidden = away || phase === "idle" || phase === "done";
@@ -829,6 +831,7 @@ export function initRehearsal(): RehearsalViewHandle {
         // way back reloads the script with the texts saved here.
         reset();
         closeReview();
+        clearRehearsalReport(reportEl); // its player stops
         viewingReport = false;
         viewingScript = true;
         reportRun += 1;
@@ -848,12 +851,13 @@ export function initRehearsal(): RehearsalViewHandle {
         say("");
         reportRun += 1;
         reportFailures = 0;
-        reportEl.innerHTML = "";
+        clearRehearsalReport(reportEl);
         render();
         void showReport(reportId, reportRun);
         return;
       }
       viewingReport = false;
+      clearRehearsalReport(reportEl); // its player stops
       stopPolling();
       reportRun += 1;
       if (state.phase === "done" || state.phase === "error") reset();
@@ -867,6 +871,7 @@ export function initRehearsal(): RehearsalViewHandle {
     hide() {
       section.hidden = true;
       closeReview();
+      clearRehearsalReport(reportEl); // its player stops
       stopPolling();
       reportRun += 1;
       if (state.phase === "finishing") {

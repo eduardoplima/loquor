@@ -40,7 +40,7 @@ export function savedAt(date: Date): string {
 }
 
 export function headerHtml(script: Script): string {
-  return `<p class="script-review-summary">${escapeHtml(script.title)} · ${script.slides.length} slides · ${formatClock(script.total_target_s)} <a href="${DOWNLOAD_URL}" download>Baixar roteiro atual (.md)</a></p>`;
+  return `<p class="script-review-summary"><a href="#rehearsal">← Ensaio</a> ${escapeHtml(script.title)} · ${script.slides.length} slides · ${formatClock(script.total_target_s)} <a href="${DOWNLOAD_URL}" download>Baixar roteiro atual (.md)</a></p>`;
 }
 
 export function scriptRowHtml(slide: ScriptSlide, deck: boolean): string {

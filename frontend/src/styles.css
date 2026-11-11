@@ -1585,6 +1585,31 @@ body[data-game-phase="narrating"] .game-speaker::before {
   border-radius: var(--radius);
   padding: 8px 10px;
 }
+.rehearsal-review {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.rehearsal-clock:not([hidden]) + .rehearsal-review {
+  margin-left: 0;
+}
+.rehearsal-player {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 12px 0;
+}
+.rehearsal-player-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.rehearsal-play-slide {
+  margin-left: 0.25rem;
+  padding: 0 0.4rem;
+  font-size: 11px;
+  line-height: 1.4;
+}
 .rehearsal-download {
   display: block;
   margin: 8px 0;

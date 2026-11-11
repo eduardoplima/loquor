@@ -68,7 +68,15 @@ export interface SlideReport {
   edits: { id: number; part: number; elapsed_ms: number; created_at: string }[];
   analysis_status: SlideStatus;
   timeline: ReportInterval[];
-  segments: { id: number; part: number; analysis_status: AnalysisStatus }[];
+  segments: SegmentRef[];
+}
+
+/** One recorded part of a slide; its raw audio is at `segmentAudioUrl`. */
+export interface SegmentRef {
+  id: number;
+  part: number;
+  analysis_status: AnalysisStatus;
+  duration_ms: number;
 }
 
 export interface CheckpointRow {
@@ -173,6 +181,10 @@ const post = (body?: unknown): RequestInit =>
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 
 const BASE = "/api/rehearsal";
+
+/** A segment's raw recording, as uploaded (WAV). */
+export const segmentAudioUrl = (sessionId: number, segmentId: number) =>
+  `${BASE}/sessions/${sessionId}/segments/${segmentId}/audio`;
 
 /** The working script as it stands now, edits applied, as a `.md` file. */
 export const DOWNLOAD_URL = "/api/rehearsal/script/download";

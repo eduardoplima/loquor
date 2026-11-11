@@ -34,6 +34,7 @@ describe("html", () => {
     const html = headerHtml(script);
     expect(html).toContain("Ensaio · 1 slides · 2:05");
     expect(html).toContain('href="/api/rehearsal/script/download" download');
+    expect(html).toContain('<a href="#rehearsal">← Ensaio</a>');
   });
   it("a row has an src-less iframe with the deck and a plain box without", () => {
     const withDeck = scriptRowHtml(slide, true);

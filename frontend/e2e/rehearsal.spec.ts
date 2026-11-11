@@ -26,7 +26,7 @@ function slideReport(n: number, title: string, skipped: boolean) {
     edited,
     edits: edited ? [{ id: 1, part: 1, elapsed_ms: 61000, created_at: "2026-11-09T10:01:01" }] : [],
     analysis_status: "done",
-    segments: [{ id: n, part: 1, analysis_status: "done" }], // a skipped slide was still recorded
+    segments: [{ id: n, part: 1, analysis_status: "done", duration_ms: 4000 }], // a skipped slide was still recorded
     timeline: skipped ? [] : [{ kind: "speech", start_ms: 0, end_ms: 4000 }],
     metrics: {
       n, target_s: 30, actual_s: skipped ? 0 : 28, delta_s: skipped ? -30 : -2,
@@ -69,6 +69,26 @@ const report = {
   feedback_error: null,
   feedback_model: "sonnet",
 };
+
+/** 16 kHz mono 16-bit silence. Ten seconds, so a take is still playing when the report
+ * re-renders and the pause click meets a playing player, never one that already ended. */
+function silentWav(seconds = 10): Buffer {
+  const data = 16000 * 2 * seconds;
+  const wav = Buffer.alloc(44 + data);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(36 + data, 4);
+  wav.write("WAVEfmt ", 8, "ascii");
+  wav.writeUInt32LE(16, 16); // fmt chunk size
+  wav.writeUInt16LE(1, 20); // PCM
+  wav.writeUInt16LE(1, 22); // mono
+  wav.writeUInt32LE(16000, 24);
+  wav.writeUInt32LE(16000 * 2, 28); // byte rate
+  wav.writeUInt16LE(2, 32); // block align
+  wav.writeUInt16LE(16, 34); // bits per sample
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(data, 40);
+  return wav;
+}
 
 // Echoes every reveal.js-style command it receives into document.title.
 const deckHtml = `<!doctype html><html><head><title>deck</title></head><body><p>deck</p>
@@ -169,6 +189,8 @@ async function mock(page: Page): Promise<Mock> {
     if (key === "POST /api/rehearsal/sessions/9/finish") return json({ ok: true });
     if (key === "POST /api/rehearsal/sessions/9/abandon") return json({ ok: true });
     if (key === "GET /api/rehearsal/sessions/9/report") return json(report);
+    if (/^GET \/api\/rehearsal\/sessions\/9\/segments\/\d+\/audio$/.test(key))
+      return route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav() });
     return json({ detail: `unmocked ${key}` }, 404);
   });
   return seen;
@@ -275,7 +297,7 @@ test("Reprocessar queues a failed segment again and the report catches up", asyn
     ...slideReport(1, "Abertura", false),
     transcript: null,
     analysis_status: "failed",
-    segments: [{ id: 41, part: 1, analysis_status: "failed" }],
+    segments: [{ id: 41, part: 1, analysis_status: "failed", duration_ms: 4000 }],
   };
   await page.route("**/api/rehearsal/sessions/9/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -597,4 +619,38 @@ test("review page: the setup link leads there and the take is untouched", async 
   await expect(page.locator("#rehearsal-start")).toBeEnabled();
   await expect(page.locator("#rehearsal-script-pane")).toContainText("Bom dia, banca.");
   await expect(page.locator("#rehearsal-script-pane")).not.toContainText("Vou começar agora.");
+});
+
+test("the report plays the take: play button, slide jump, and the player survives a poll re-render", async ({ page }) => {
+  let polls = 0;
+  const seen = await mock(page);
+  await page.route("**/api/rehearsal/sessions/9/report", (route) => {
+    polls += 1;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...report, analysis_pending: polls < 2 ? 1 : 0 }) });
+  });
+  await page.goto("/#rehearsal-report=9");
+  const player = page.locator("#rehearsal-report .rehearsal-player");
+  await expect(player).toBeVisible();
+  await expect(player.locator(".rehearsal-player-label")).toHaveText("");
+  await page.locator('#rehearsal-report .rehearsal-play-slide[data-slide="3"]').click();
+  await expect(player.locator("audio")).toHaveAttribute("src", /\/sessions\/9\/segments\/3\/audio$/);
+  await expect(player.locator(".rehearsal-player-label")).toContainText("Tocando S3 — Conclusão");
+  await player.locator("audio").evaluate((a) => ((a as HTMLAudioElement & { kept?: boolean }).kept = true));
+  await expect.poll(() => polls).toBeGreaterThanOrEqual(2); // the report re-rendered once meanwhile
+  await expect(player.locator("audio")).toHaveAttribute("src", /\/segments\/3\/audio$/); // same element, same position
+  expect(await player.locator("audio").evaluate((a) => (a as HTMLAudioElement & { kept?: boolean }).kept)).toBe(true);
+  await expect(page.locator("#rehearsal-report .rehearsal-play")).toHaveText("⏸ Pausar"); // still playing
+  await page.locator("#rehearsal-report .rehearsal-play").click(); // toggles to pause
+  await expect(page.locator("#rehearsal-report .rehearsal-play")).toHaveText("▶ Tocar o ensaio");
+  expect(seen.calls.filter((c) => c.includes("/audio")).length).toBeGreaterThanOrEqual(1);
+});
+
+test("the review link is in the header on the report and the review page links back", async ({ page }) => {
+  await mock(page);
+  await page.goto("/#rehearsal-report=9");
+  await page.locator("#rehearsal-review").click();
+  await expect(page).toHaveURL(/#rehearsal-script$/);
+  await page.locator("#rehearsal-script-review a[href='#rehearsal']").click();
+  await expect(page).toHaveURL(/#rehearsal$/);
+  await expect(page.locator("#rehearsal-start")).toBeVisible();
 });

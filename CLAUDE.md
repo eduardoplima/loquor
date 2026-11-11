@@ -158,7 +158,7 @@ milestones, detailed in the design doc:
 - **G8** — Report view, third trends tab, game as landing view, per-turn pronunciation. *Done.*
 - **R1** — Rehearsal view: per-slide capture, pt cadence metrics, claude -p discourse feedback. *Done.*
 - **R2** — Living script: edit while paused, persisted across takes, `.md` download, before/final/spoken report. *Done.*
-- **R3** — Script review view: every slide with the deck beside an editable text, saved on blur, no session. *Done.*
+- **R3** — Script review view: every slide with the deck beside an editable text, saved on blur, no session, take playback. *Done.*
 
 ## Maintaining this file
 

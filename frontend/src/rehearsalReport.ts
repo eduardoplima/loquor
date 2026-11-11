@@ -4,6 +4,8 @@
 
 import type { RehearsalReport, RehearsalSummary, SlideReport } from "./rehearsalApi";
 import { DOWNLOAD_URL } from "./rehearsalApi";
+import type { PlayerHandle } from "./rehearsalPlayer";
+import { attachPlayer, buildPlaylist, playerHtml } from "./rehearsalPlayer";
 import { timelineHtml } from "./speaking";
 import { escapeHtml } from "./ui";
 
@@ -114,8 +116,11 @@ function slideRow(s: SlideReport, thresholdMs: number): string {
         .map((p) => `${offset(p.start_ms)}–${offset(p.end_ms)}`)
         .join(", ")}</td></tr>`
     : "";
+  const play = s.segments.length
+    ? ` <button class="rehearsal-play-slide" type="button" data-slide="${m.n}" aria-label="Ouvir S${m.n}">▶</button>`
+    : "";
   return `<tr>
-    <td>S${m.n}</td><td>${escapeHtml(s.title)}</td>
+    <td>S${m.n}</td><td>${escapeHtml(s.title)}${play}</td>
     <td>${formatClock(m.actual_s)} / ${formatClock(m.target_s)}</td><td>${formatDelta(m.delta_s)}</td>
     <td>${num(m.wpm_total)}</td>
     <td>${num(m.speech_rate_nuclei_per_s, 1)}</td><td>${num(m.mean_run_nuclei, 1)}</td>
@@ -171,12 +176,57 @@ export function feedbackHtml(report: RehearsalReport): string {
   }
 }
 
+/** The take's player, between the totals and the checkpoints. */
+function playerSlot(): string {
+  return playerHtml();
+}
+
+/** The player on screen per report element, so a re-render of the same take keeps its
+ * <audio> (and what it is playing) instead of building a new one. */
+const players = new WeakMap<HTMLElement, { sessionId: number; node: HTMLElement; player: PlayerHandle }>();
+
+/** Puts the player in place: the kept node when it is the same take, a fresh one otherwise.
+ * A container that is not on the page has nothing to play. */
+function mountPlayer(
+  container: HTMLElement,
+  report: RehearsalReport,
+  kept: { node: HTMLElement; player: PlayerHandle } | undefined,
+): PlayerHandle | null {
+  const fresh = container.querySelector<HTMLElement>(".rehearsal-player");
+  if (!fresh?.isConnected) {
+    players.delete(container);
+    return null;
+  }
+  if (kept) {
+    fresh.replaceWith(kept.node);
+    return kept.player;
+  }
+  const player = attachPlayer(fresh, buildPlaylist(report));
+  players.set(container, { sessionId: report.session_id, node: fresh, player });
+  return player;
+}
+
 export function renderRehearsalReport(
   container: HTMLElement,
   report: RehearsalReport,
   actions: { retryFeedback: () => void; reanalyze: (segmentId: number) => void },
 ): void {
-  container.innerHTML = [totalsHtml(report), checkpointsHtml(report), slidesHtml(report), feedbackHtml(report)].join("");
+  const previous = players.get(container);
+  const kept = previous?.sessionId === report.session_id ? previous : undefined;
+  if (previous && !kept) previous.player.dispose();
+  kept?.node.remove(); // out of the way of innerHTML, put back below as it was
+  container.innerHTML = [
+    totalsHtml(report),
+    playerSlot(),
+    checkpointsHtml(report),
+    slidesHtml(report),
+    feedbackHtml(report),
+  ].join("");
+  const player = mountPlayer(container, report, kept);
+  if (player) {
+    for (const button of container.querySelectorAll<HTMLButtonElement>(".rehearsal-play-slide"))
+      button.addEventListener("click", () => player.playSlide(Number(button.dataset.slide)));
+  }
   container.querySelector("#rehearsal-feedback-retry")?.addEventListener("click", actions.retryFeedback);
   for (const button of container.querySelectorAll<HTMLButtonElement>(".rehearsal-reanalyze")) {
     button.addEventListener("click", () => {
@@ -184,6 +234,13 @@ export function renderRehearsalReport(
       actions.reanalyze(Number(button.dataset.segment));
     });
   }
+}
+
+/** Empties a report element; its player stops. */
+export function clearRehearsalReport(container: HTMLElement): void {
+  players.get(container)?.player.dispose();
+  players.delete(container);
+  container.innerHTML = "";
 }
 
 const STATUS_PT = { recording: "em andamento", finished: "concluído", abandoned: "abandonado" } as const;

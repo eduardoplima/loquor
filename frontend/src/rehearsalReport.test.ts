@@ -31,7 +31,7 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
     edited: false,
     edits: [],
     analysis_status: "done",
-    segments: [{ id: 11, part: 1, analysis_status: "done" }],
+    segments: [{ id: 11, part: 1, analysis_status: "done", duration_ms: 4000 }],
     timeline: [
       { kind: "speech", start_ms: 0, end_ms: 4000 },
       { kind: "silence", start_ms: 4000, end_ms: 6500 },
@@ -126,6 +126,13 @@ describe("slidesHtml", () => {
     expect(h).toContain("Silêncio nas bordas");
     expect(h).not.toContain("transição");
   });
+  it("offers a ▶ per slide that has audio, none for a slide without", () => {
+    expect(slidesHtml(report())).toContain(
+      '<button class="rehearsal-play-slide" type="button" data-slide="1" aria-label="Ouvir S1">▶</button>',
+    );
+    const h = slidesHtml(report({ slides: [slide({ analysis_status: "none", segments: [] })] }));
+    expect(h).not.toContain("rehearsal-play-slide");
+  });
   it("says pulado for skipped slides", () => {
     expect(slidesHtml(report({ slides: [slide({}, { skipped: true })] }))).toContain("pulado");
   });
@@ -151,9 +158,9 @@ describe("slidesHtml", () => {
             analysis_status: "failed",
             transcript: null,
             segments: [
-              { id: 21, part: 1, analysis_status: "failed" },
-              { id: 22, part: 2, analysis_status: "done" },
-              { id: 23, part: 3, analysis_status: "failed" },
+              { id: 21, part: 1, analysis_status: "failed", duration_ms: 4000 },
+              { id: 22, part: 2, analysis_status: "done", duration_ms: 4000 },
+              { id: 23, part: 3, analysis_status: "failed", duration_ms: 4000 },
             ],
           }),
         ],
@@ -202,7 +209,7 @@ describe("texts row and totals additions", () => {
   });
   it("puts the status text in the spoken cell without a transcript", () => {
     const h = slidesHtml(report({ slides: [slide({ analysis_status: "failed", transcript: null,
-      segments: [{ id: 11, part: 1, analysis_status: "failed" }] })] }));
+      segments: [{ id: 11, part: 1, analysis_status: "failed", duration_ms: 4000 }] })] }));
     expect(h).toContain("O que você disse");
     expect(h).toContain("sem transcrição");
     expect(h).toContain("rehearsal-reanalyze");

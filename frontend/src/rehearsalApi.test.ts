@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RehearsalError,
   abandonRehearsal,
+  blockBreakingLine,
   finishRehearsal,
   isAlreadyFinished,
   isDuplicateSegment,
@@ -142,5 +143,18 @@ describe("saveEdit", () => {
     expect(error).toBeInstanceOf(RehearsalError);
     expect((error as RehearsalError).message).toBe("texto igual ao atual");
     expect(isRetryableUpload(error)).toBe(false);
+  });
+});
+
+describe("blockBreakingLine", () => {
+  it("is a line starting with '## ' or a '---' line", () => {
+    expect(blockBreakingLine("a\n## b")).toBe(true);
+    expect(blockBreakingLine("a\n---\nb")).toBe(true);
+    expect(blockBreakingLine("---")).toBe(true);
+  });
+
+  it("is not '## ' or dashes inside a line", () => {
+    expect(blockBreakingLine("a ## b")).toBe(false);
+    expect(blockBreakingLine("a--b")).toBe(false);
   });
 });

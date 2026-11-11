@@ -229,6 +229,16 @@ export async function uploadSegment(
   }
 }
 
+/** The server's refusal of a text that would break the script's blocks (`script.normalize_text`). */
+export const BLOCK_BREAKING_LINE =
+  "o texto não pode ter linha começando com '## ' nem uma linha '---'";
+
+/** Whether a typed text has a line that would start a new block when the script is rendered
+ * back to `.md`: the server refuses it with 422 (`script.normalize_text`). */
+export function blockBreakingLine(text: string): boolean {
+  return text.split(/\r\n|\r|\n/).some((line) => line.startsWith("## ") || line.trim() === "---");
+}
+
 /** Saves a typed change to a slide's script, made while paused at this part. A refused text
  * (422) or an unchanged one (409) is a `RehearsalError` that a retry would not fix. */
 export async function saveEdit(

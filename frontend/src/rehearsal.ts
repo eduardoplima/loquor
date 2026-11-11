@@ -7,6 +7,8 @@ import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
 import {
   abandonRehearsal,
+  BLOCK_BREAKING_LINE,
+  blockBreakingLine,
   createRehearsal,
   finishRehearsal,
   getRehearsalReport,
@@ -523,13 +525,20 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   /** Leaves the textarea (it stays on screen): a changed, non-blank text is queued as an edit
-   * and becomes the slide's text; a blank one is put back. Safe with no editor open. Returns
-   * whether a blank text was discarded. */
-  function closeEditor(): boolean {
+   * and becomes the slide's text; a blank one is put back. A text the server would refuse
+   * keeps the textarea open and focused, phase `editing`: "refused", and the caller stops.
+   * Safe with no editor open. */
+  function closeEditor(): "closed" | "blank" | "refused" {
     const textarea = editor;
-    if (!textarea || !script) return false;
+    if (!textarea || !script) return "closed";
     const slide = script.slides[state.slide - 1];
     const text = textarea.value;
+    if (blockBreakingLine(text)) {
+      textarea.focus(); // back to `editing` through the focus listener, if it had left
+      if (phaseNow() === "paused") dispatch({ type: "EDIT" });
+      say(BLOCK_BREAKING_LINE, true);
+      return "refused";
+    }
     const blank = text.trim() === "";
     if (blank) textarea.value = slide.text;
     else if (text !== slide.text && queue) {
@@ -546,22 +555,25 @@ export function initRehearsal(): RehearsalViewHandle {
     escArmedAt = null; // the Esc that left the edit is not the first of two to finish
     if (state.phase === "editing") dispatch({ type: "EDIT_DONE" });
     say(blank ? "Texto vazio: edição não salva." : "Pausado. Espaço para retomar.", blank);
-    return blank;
+    return blank ? "blank" : "closed";
   }
 
   function resume(): void {
     if (state.phase !== "paused" && state.phase !== "editing") return;
-    const discarded = closeEditor();
+    const closed = closeEditor();
+    if (closed === "refused") return; // the status line says why; fix the text first
     recorder.cut(); // what the mic heard while paused is dropped
     partStartedMs = now();
     startClock();
     dispatch({ type: "RESUME" });
     showSlide(state.slide); // the rendered (perhaps edited) text replaces the textarea
-    say(discarded ? "Gravando. Texto vazio: edição não salva." : "Gravando.");
+    say(closed === "blank" ? "Gravando. Texto vazio: edição não salva." : "Gravando.");
   }
 
   function finish(): void {
-    if (state.phase === "editing" || state.phase === "paused") closeEditor(); // saves first
+    if (state.phase === "editing" || state.phase === "paused") {
+      if (closeEditor() === "refused") return; // saves first; a refused text stops the finish
+    }
     if (state.phase === "recording") cutAndPush();
     if (state.phase !== "recording" && state.phase !== "paused") return;
     stopClock();

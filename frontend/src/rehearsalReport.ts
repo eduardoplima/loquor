@@ -3,6 +3,7 @@
  * stand on their own axis: read-aloud-ish delivery of a known script, not formulation. */
 
 import type { RehearsalReport, RehearsalSummary, SlideReport } from "./rehearsalApi";
+import { DOWNLOAD_URL } from "./rehearsalApi";
 import { timelineHtml } from "./speaking";
 import { escapeHtml } from "./ui";
 
@@ -30,13 +31,18 @@ export function totalsHtml(report: RehearsalReport): string {
   const crutchHtml = crutch.length
     ? `<p class="muted">Muletas: ${escapeHtml(crutch.map(([w, n]) => `${w} ×${n}`).join(", "))}<br><small>${escapeHtml(t.crutch_caveat)}</small></p>`
     : "";
+  const n = report.slides_edited;
+  const editedText =
+    n === 0 ? "Nenhum slide editado nesta tomada" : n === 1 ? "1 slide editado nesta tomada" : `${n} slides editados nesta tomada`;
   return `<div class="summary-strip">
     <div class="metric"><span>Tempo</span><strong>${formatClock(t.actual_s)} de ${formatClock(t.target_s)} (${formatDelta(t.delta_s)})</strong></div>
     <div class="metric"><span>Ritmo</span><strong>ritmo ${num(t.wpm_total)} ppm, alvo ${CALIBRATION_WPM}</strong></div>
     <div class="metric"><span>Fonação</span><strong>fonação ${pct(t.phonation_ratio)}</strong></div>
     <div class="metric"><span>Palavras</span><strong>${t.words_spoken}/${t.words_scripted}</strong> <small>ditas/roteiro</small></div>
     <div class="metric"><span>Pausas</span><strong>${t.pauses.count}</strong> <small>(${num(t.pauses.per_minute, 1)}/min)</small></div>
-  </div>${crutchHtml}`;
+    <div class="metric"><span>Núcleos/s</span><strong>${num(t.speech_rate_nuclei_per_s, 1)}</strong></div>
+    <div class="metric"><span>Corrida média</span><strong>${num(t.mean_run_nuclei, 1)} núcleos</strong></div>
+  </div><p class="rehearsal-edits-summary">${editedText} · <a href="${DOWNLOAD_URL}" download>Baixar roteiro atual (.md)</a></p>${crutchHtml}`;
 }
 
 export function checkpointsHtml(report: RehearsalReport): string {
@@ -73,6 +79,28 @@ function offset(ms: number): string {
   return formatClock(ms / 1000);
 }
 
+/** Blank-line paragraphs, single newlines as <br>, as the rehearsal's slide view shows a script. */
+function paragraphs(text: string): string {
+  return text
+    .split(/\n\s*\n/)
+    .filter((p) => p.trim())
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
+function textsRowHtml(s: SlideReport): string {
+  const note = s.edited
+    ? `<p class="edited-note">Editado ${s.edits.length}× (${s.edits
+        .map((e) => `aos ${formatClock(e.elapsed_ms / 1000)}, parte ${e.part}`)
+        .join("; ")})</p>`
+    : "";
+  const final = s.edited ? `${note}${paragraphs(s.text_after)}` : '<p class="muted">sem edição nesta tomada</p>';
+  const spoken = s.transcript
+    ? `<p class="spoken">${escapeHtml(s.transcript)}</p>`
+    : `<p class="muted">${statusText(s) || "—"}</p>`;
+  return `<tr class="texts"><td></td><td colspan="10"><div class="texts-grid"><div><h5>Antes do ensaio</h5>${paragraphs(s.text_before)}</div><div><h5>Roteiro final</h5>${final}</div><div><h5>O que você disse</h5>${spoken}</div></div></td></tr>`;
+}
+
 function slideRow(s: SlideReport, thresholdMs: number): string {
   const m = s.metrics;
   const duration = s.timeline.reduce((max, iv) => Math.max(max, iv.end_ms), 0);
@@ -81,27 +109,25 @@ function slideRow(s: SlideReport, thresholdMs: number): string {
     : "";
   const edges = (m.leading_silence_ms + m.trailing_silence_ms) / 1000; // this slide's own edges
   const longPauses = m.long_pauses.length
-    ? `<tr class="long-pauses"><td></td><td colspan="8">Pausas longas: ${m.long_pauses
+    ? `<tr class="long-pauses"><td></td><td colspan="10">Pausas longas: ${m.long_pauses
         .map((p) => `${offset(p.start_ms)}–${offset(p.end_ms)}`)
         .join(", ")}</td></tr>`
-    : "";
-  const transcript = s.transcript
-    ? `<tr class="transcript"><td></td><td colspan="8"><details><summary>Transcrição</summary><p>${escapeHtml(s.transcript)}</p></details></td></tr>`
     : "";
   return `<tr>
     <td>S${m.n}</td><td>${escapeHtml(s.title)}</td>
     <td>${formatClock(m.actual_s)} / ${formatClock(m.target_s)}</td><td>${formatDelta(m.delta_s)}</td>
     <td>${num(m.wpm_total)}</td>
+    <td>${num(m.speech_rate_nuclei_per_s, 1)}</td><td>${num(m.mean_run_nuclei, 1)}</td>
     <td>${m.pauses.count}${m.pauses.max_ms === null ? "" : ` (máx ${num(m.pauses.max_ms / 1000, 1)} s)`}</td>
     <td>${num(edges, 1)} s</td>
     <td class="tl-cell">${timeline}</td>
-    <td>${statusText(s)}</td></tr>${longPauses}${transcript}`;
+    <td>${statusText(s)}</td></tr>${longPauses}${textsRowHtml(s)}`;
 }
 
 export function slidesHtml(report: RehearsalReport): string {
   if (!report.slides.length) return "";
   return `<h3>Slides</h3><table class="slides">
-    <thead><tr><th>#</th><th>Título</th><th>Real / planejado</th><th>Desvio</th><th>ppm</th><th>Pausas</th><th>Silêncio nas bordas</th><th>Linha do tempo</th><th></th></tr></thead>
+    <thead><tr><th>#</th><th>Título</th><th>Real / planejado</th><th>Desvio</th><th>ppm</th><th>núcleos/s</th><th>corrida</th><th>Pausas</th><th>Silêncio nas bordas</th><th>Linha do tempo</th><th></th></tr></thead>
     <tbody>${report.slides.map((s) => slideRow(s, report.threshold_ms)).join("")}</tbody></table>`;
 }
 

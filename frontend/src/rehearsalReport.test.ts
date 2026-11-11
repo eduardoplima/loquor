@@ -26,6 +26,10 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
   return {
     title: "Introdução",
     transcript: "olá a todos",
+    text_before: "texto antes",
+    text_after: "texto antes",
+    edited: false,
+    edits: [],
     analysis_status: "done",
     segments: [{ id: 11, part: 1, analysis_status: "done" }],
     timeline: [
@@ -35,7 +39,7 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
     metrics: {
       n: 1, target_s: 60, actual_s: 70, delta_s: 10, words_scripted: 100, words_spoken: 95,
       wpm_total: 118, wpm_speaking: 130, spoken_ratio: 0.9, phonation_ratio: 0.7,
-      articulation_nuclei_per_s: 4, pauses, long_pauses: [{ kind: "silence", start_ms: 65000, end_ms: 67500 }],
+      articulation_nuclei_per_s: 4, speech_rate_nuclei_per_s: 3.2, mean_run_nuclei: 7.5, runs: 4, nuclei: 20, pauses, long_pauses: [{ kind: "silence", start_ms: 65000, end_ms: 67500 }],
       leading_silence_ms: 500, trailing_silence_ms: 1000, skipped: false, analysed: true, recorded: true,
       speech_ms: 4000, window_ms: 6500, ...metrics,
     },
@@ -46,7 +50,7 @@ function slide(over: Partial<SlideReport> = {}, metrics: Partial<SlideReport["me
 function report(over: Partial<RehearsalReport> = {}): RehearsalReport {
   return {
     session_id: 1, started_at: "2026-11-09T10:00:00", finished_at: null, status: "finished",
-    threshold_ms: 250, analysis_pending: 0, slides: [slide()],
+    threshold_ms: 250, analysis_pending: 0, slides_edited: 0, slides: [slide()],
     checkpoints: [
       { slide_n: 5, planned_s: 300, actual_s: 380, delta_s: 80 },
       { slide_n: 10, planned_s: 600, actual_s: 520, delta_s: -80 },
@@ -54,7 +58,7 @@ function report(over: Partial<RehearsalReport> = {}): RehearsalReport {
     ],
     totals: {
       target_s: 2035, actual_s: 760, delta_s: 12, words_scripted: 300, words_spoken: 280,
-      wpm_total: 118, phonation_ratio: 0.71, pauses,
+      wpm_total: 118, phonation_ratio: 0.71, speech_rate_nuclei_per_s: 3.4, mean_run_nuclei: 8.25, runs: 9, pauses,
       crutch_words: { né: 3, tipo: 1 }, crutch_caveat: "Contagem aproximada.",
     },
     feedback_status: "none", feedback: null, feedback_error: null, feedback_model: null,
@@ -113,7 +117,7 @@ describe("slidesHtml", () => {
     expect(h).toContain("Introdução");
     expect(h).toContain("1,5 s");
     expect(h).toContain("1:05–1:08");
-    expect(h).toContain("<details");
+    expect(h).toContain("Antes do ensaio");
     expect(h).toContain("olá a todos");
     expect(h).toContain("timeline");
   });
@@ -166,6 +170,51 @@ describe("slidesHtml", () => {
       "sem transcrição",
     );
     expect(slidesHtml(report({ slides: [slide({ analysis_status: "running" })] }))).toContain("analisando…");
+  });
+});
+
+describe("texts row and totals additions", () => {
+  it("shows three headings and says unedited slides have no edit", () => {
+    const h = slidesHtml(report());
+    for (const t of ["Antes do ensaio", "Roteiro final", "O que você disse"]) expect(h).toContain(t);
+    expect(h).toContain("sem edição nesta tomada");
+    expect(h).toContain("texto antes");
+    expect(h).not.toContain("Transcrição");
+    expect(h).toContain("núcleos/s");
+    expect(h).toContain("3,2");
+    expect(h).toContain("7,5");
+  });
+  it("shows both texts and the edit log for an edited slide", () => {
+    const h = slidesHtml(report({ slides: [slide({
+      edited: true, text_before: "velho\n\nsegundo", text_after: "novo<b>",
+      edits: [{ id: 1, part: 1, elapsed_ms: 61000, created_at: "x" }],
+    })] }));
+    expect(h).toContain("velho");
+    expect(h).toContain("<p>segundo</p>");
+    expect(h).toContain("novo&lt;b&gt;");
+    expect(h).not.toContain("sem edição nesta tomada");
+    expect(h).toContain("Editado 1× (aos 1:01, parte 1)");
+  });
+  it("escapes the texts", () => {
+    const h = slidesHtml(report({ slides: [slide({ text_before: "<i>a</i>" })] }));
+    expect(h).toContain("&lt;i&gt;a&lt;/i&gt;");
+  });
+  it("puts the status text in the spoken cell without a transcript", () => {
+    const h = slidesHtml(report({ slides: [slide({ analysis_status: "failed", transcript: null,
+      segments: [{ id: 11, part: 1, analysis_status: "failed" }] })] }));
+    expect(h).toContain("O que você disse");
+    expect(h).toContain("sem transcrição");
+    expect(h).toContain("rehearsal-reanalyze");
+  });
+  it("totals carry fluency metrics, edit summary and download link", () => {
+    const h = totalsHtml(report({ slides_edited: 1 }));
+    expect(h).toContain("Núcleos/s");
+    expect(h).toContain("Corrida média");
+    expect(h).toContain("1 slide editado nesta tomada");
+    expect(h).toContain('href="/api/rehearsal/script/download"');
+    expect(h).toContain("Baixar roteiro atual (.md)");
+    expect(totalsHtml(report())).toContain("Nenhum slide editado nesta tomada");
+    expect(totalsHtml(report({ slides_edited: 3 }))).toContain("3 slides editados nesta tomada");
   });
 });
 

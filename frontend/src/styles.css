@@ -1697,3 +1697,33 @@ body[data-game-phase="narrating"] .game-speaker::before {
   color: #a4410f;
   border-color: #a4410f;
 }
+
+.rehearsal-report .texts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 12px;
+  font-size: 0.9em;
+}
+.rehearsal-report .texts-grid h5 {
+  margin: 0 0 4px;
+  font-size: 0.75em;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--green, #4a7c59);
+}
+.rehearsal-report .texts-grid p {
+  margin: 0 0 6px;
+}
+.rehearsal-report .spoken {
+  font-family: ui-monospace, monospace;
+  opacity: 0.75;
+}
+.rehearsal-report .edited-note {
+  font-size: 0.8em;
+  opacity: 0.75;
+}
+@media (max-width: 900px) {
+  .rehearsal-report .texts-grid {
+    grid-template-columns: 1fr;
+  }
+}

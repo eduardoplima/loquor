@@ -43,6 +43,10 @@ export interface SlideMetrics {
   spoken_ratio: number | null;
   phonation_ratio: number | null;
   articulation_nuclei_per_s: number | null;
+  speech_rate_nuclei_per_s: number | null;
+  mean_run_nuclei: number | null;
+  runs: number;
+  nuclei: number;
   pauses: PauseStats;
   long_pauses: ReportInterval[];
   leading_silence_ms: number;
@@ -58,6 +62,10 @@ export interface SlideReport {
   metrics: SlideMetrics;
   title: string;
   transcript: string | null;
+  text_before: string;
+  text_after: string;
+  edited: boolean;
+  edits: { id: number; part: number; elapsed_ms: number; created_at: string }[];
   analysis_status: SlideStatus;
   timeline: ReportInterval[];
   segments: { id: number; part: number; analysis_status: AnalysisStatus }[];
@@ -78,6 +86,9 @@ export interface Totals {
   words_spoken: number;
   wpm_total: number | null;
   phonation_ratio: number | null;
+  speech_rate_nuclei_per_s: number | null;
+  mean_run_nuclei: number | null;
+  runs: number;
   pauses: PauseStats;
   crutch_words: Record<string, number>;
   crutch_caveat: string;
@@ -101,6 +112,7 @@ export interface RehearsalReport {
   status: SessionStatus;
   threshold_ms: number;
   analysis_pending: number;
+  slides_edited: number;
   slides: SlideReport[];
   checkpoints: CheckpointRow[];
   totals: Totals;

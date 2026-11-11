@@ -78,7 +78,7 @@ describe("playerLabel", () => {
 describe("playerHtml", () => {
   it("is one row: a button, a status label and an audio element", () => {
     expect(playerHtml()).toBe(
-      '<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="Tocar o ensaio">▶ Tocar o ensaio</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" preload="none"></audio></div>',
+      '<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="Tocar o ensaio">▶ Tocar o ensaio</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" controls preload="none"></audio></div>',
     );
   });
 });

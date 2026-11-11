@@ -58,7 +58,7 @@ export function playerLabel(playlist: PlaylistItem[], index: number, positionMs:
 }
 
 export function playerHtml(): string {
-  return '<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="Tocar o ensaio">▶ Tocar o ensaio</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" preload="none"></audio></div>';
+  return '<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="Tocar o ensaio">▶ Tocar o ensaio</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" controls preload="none"></audio></div>';
 }
 
 export interface PlayerHandle {
@@ -76,6 +76,8 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
   /** Load failures skipped over, kept in front of the label until the item played after
    * them ends or the listener jumps elsewhere. */
   let failures: string[] = [];
+  /** The playlist ran out (ended, or the last item failed): the next press starts over. */
+  let finished = false;
 
   const showLabel = (text: string) => {
     label.textContent = [...failures, text].filter(Boolean).join(" ");
@@ -111,12 +113,16 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
       return false;
     }
     index = 0;
+    finished = true;
     return true;
   };
 
   button.addEventListener("click", () => {
-    if (audio.paused) play();
-    else audio.pause();
+    if (audio.paused) {
+      if (finished) failures = []; // a restart leaves the last run's notice behind
+      finished = false;
+      play();
+    } else audio.pause();
   });
   audio.addEventListener("play", showButton);
   audio.addEventListener("pause", showButton);
@@ -141,6 +147,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
       const i = firstIndexOfSlide(playlist, slide_n);
       if (i < 0) return;
       failures = [];
+      finished = false;
       index = i;
       if (audio.getAttribute("src") === playlist[i].url) audio.currentTime = 0;
       play();

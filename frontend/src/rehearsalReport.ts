@@ -194,6 +194,7 @@ function mountPlayer(
 ): PlayerHandle | null {
   const fresh = container.querySelector<HTMLElement>(".rehearsal-player");
   if (!fresh?.isConnected) {
+    kept?.player.dispose();
     players.delete(container);
     return null;
   }

@@ -420,6 +420,18 @@ def test_segment_audio_serves_the_raw_capture(tmp_path: Path) -> None:
     assert ref["duration_ms"] > 0
 
 
+def test_segment_audio_honours_range_requests(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg = post_segment(client, sid, 1).json()["segment_id"]
+        resp = client.get(
+            f"/api/rehearsal/sessions/{sid}/segments/{seg}/audio", headers={"Range": "bytes=0-99"}
+        )
+        assert resp.status_code == 206
+        assert resp.headers["content-range"].startswith("bytes 0-99/")
+        assert len(resp.content) == 100
+
+
 def test_segment_audio_not_found_cases(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]

@@ -589,6 +589,12 @@ test("review page: the setup link leads there and the take is untouched", async 
   await expect(page).toHaveURL(/#rehearsal-script$/);
   await expect(page.locator("#rehearsal-script-review")).toBeVisible();
   await expect(page.locator("#rehearsal-setup")).toBeHidden();
+  const first = page.locator(".script-row").nth(0);
+  await first.locator("textarea.script-text").fill("Bom dia, banca.");
+  await first.locator("textarea.script-text").blur();
+  await expect(first.locator(".script-saved")).toHaveText(/✓ salvo/);
   await page.goBack();
   await expect(page.locator("#rehearsal-start")).toBeEnabled();
+  await expect(page.locator("#rehearsal-script-pane")).toContainText("Bom dia, banca.");
+  await expect(page.locator("#rehearsal-script-pane")).not.toContainText("Vou começar agora.");
 });

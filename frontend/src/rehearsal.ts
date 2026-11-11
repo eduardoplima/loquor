@@ -825,15 +825,13 @@ export function initRehearsal(): RehearsalViewHandle {
       section.hidden = false;
       if (target === "script") {
         if (busy()) return; // never interrupt a take
+        // Nothing to abandon outside a take. Drops a load or mic request in flight, and the
+        // way back reloads the script with the texts saved here.
+        reset();
         closeReview();
         viewingReport = false;
         viewingScript = true;
-        stopPolling();
         reportRun += 1;
-        generation += 1; // a load or mic request in flight must not land on the review page
-        releaseMic();
-        uploadText = "";
-        captureText = "";
         render();
         progressEl.textContent = "";
         void showReview(reportRun);

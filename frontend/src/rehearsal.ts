@@ -62,7 +62,7 @@ export function initRehearsal(): RehearsalViewHandle {
   const section = el("rehearsal");
   const setupEl = el("rehearsal-setup");
   const takeEl = el("rehearsal-take");
-  const scriptEl = el("rehearsal-script");
+  const scriptEl = el("rehearsal-script-pane");
   const deck = el<HTMLIFrameElement>("rehearsal-deck");
   const deckNote = el("rehearsal-deck-note");
   const progressEl = el("rehearsal-progress");

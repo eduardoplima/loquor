@@ -189,14 +189,14 @@ test("the fake microphone guard: tests record the fake device, never the room", 
 test("a full take: start, three slides, pause once, finish, report", async ({ page }) => {
   const seen = await mock(page);
   await openReady(page);
-  await expect(page.locator("#rehearsal-script h2")).toHaveText("S1 — Abertura");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S1 — Abertura");
 
   await page.keyboard.press("Space");
   await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "recording");
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S2 — Método");
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#rehearsal-script h2")).toHaveText("S3 — Conclusão");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S3 — Conclusão");
   await page.keyboard.press("Space"); // pausing opens the slide's editor
   await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "editing");
   await page.keyboard.press("Escape"); // unchanged: nothing is sent
@@ -244,9 +244,9 @@ test("arrow keys after clicking the deck still advance", async ({ page }) => {
   const box = await page.locator("#rehearsal-deck").boundingBox();
   if (!box) throw new Error("deck has no box");
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await expect(page.locator("#rehearsal-script h2")).toContainText("S1");
+  await expect(page.locator("#rehearsal-script-pane h2")).toContainText("S1");
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#rehearsal-script h2")).toContainText("S2");
+  await expect(page.locator("#rehearsal-script-pane h2")).toContainText("S2");
 });
 
 test("the deck follows the slide", async ({ page }) => {
@@ -310,7 +310,7 @@ test("pause, edit the slide text, resume, finish: the edit is sent and the repor
   await page.keyboard.press("Space");
   await phase(page).toHaveAttribute("data-phase", "recording");
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S2 — Método");
 
   await page.keyboard.press("Space");
   await phase(page).toHaveAttribute("data-phase", "editing");
@@ -325,9 +325,9 @@ test("pause, edit the slide text, resume, finish: the edit is sent and the repor
   await page.keyboard.press("Space");
   await phase(page).toHaveAttribute("data-phase", "recording");
   await expect(editor(page)).toHaveCount(0);
-  await expect(page.locator("#rehearsal-script")).toContainText("Usei um método simples. Mais uma frase.");
+  await expect(page.locator("#rehearsal-script-pane")).toContainText("Usei um método simples. Mais uma frase.");
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#rehearsal-script h2")).toHaveText("S3 — Conclusão");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S3 — Conclusão");
   await page.keyboard.press("ArrowRight");
 
   await expect(page).toHaveURL(/#rehearsal-report=9$/);
@@ -366,7 +366,7 @@ test("a blank edit is not saved and the previous text stays", async ({ page }) =
   await expect(editor(page)).toHaveValue("Bom dia a todos.\n\nVou começar agora.");
   await page.keyboard.press("Space");
   await phase(page).toHaveAttribute("data-phase", "recording");
-  await expect(page.locator("#rehearsal-script")).toContainText("Vou começar agora.");
+  await expect(page.locator("#rehearsal-script-pane")).toContainText("Vou começar agora.");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(page).toHaveURL(/#rehearsal-report=9$/);
@@ -440,7 +440,7 @@ test("a whitespace-only change is not an edit and never fails the take", async (
     await page.keyboard.press("Space");
     await phase(page).toHaveAttribute("data-phase", "recording");
     await page.keyboard.press("ArrowRight");
-    await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
+    await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S2 — Método");
     await page.keyboard.press("Space");
     await phase(page).toHaveAttribute("data-phase", "editing");
     await expect(editor(page)).toBeFocused();

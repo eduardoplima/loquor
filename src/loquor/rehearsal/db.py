@@ -16,6 +16,13 @@ FeedbackStatus = Literal["none", "pending", "done", "failed", "unavailable"]
 AnalysisStatus = Literal["pending", "running", "done", "failed"]
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS rehearsal_scripts (
+    id INTEGER PRIMARY KEY,
+    source_path TEXT NOT NULL UNIQUE,
+    markdown TEXT NOT NULL,
+    seeded_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rehearsal_sessions (
     id INTEGER PRIMARY KEY,
     started_at TEXT NOT NULL,
@@ -30,7 +37,8 @@ CREATE TABLE IF NOT EXISTS rehearsal_sessions (
         CHECK (feedback_status IN ('none', 'pending', 'done', 'failed', 'unavailable')),
     feedback_json TEXT,
     feedback_error TEXT,
-    feedback_model TEXT
+    feedback_model TEXT,
+    script_id INTEGER REFERENCES rehearsal_scripts(id)
 );
 
 CREATE TABLE IF NOT EXISTS rehearsal_segments (
@@ -61,6 +69,20 @@ CREATE TABLE IF NOT EXISTS rehearsal_intervals (
     end_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rehearsal_intervals_segment ON rehearsal_intervals(segment_id);
+
+CREATE TABLE IF NOT EXISTS rehearsal_slide_edits (
+    id INTEGER PRIMARY KEY,
+    script_id INTEGER NOT NULL REFERENCES rehearsal_scripts(id) ON DELETE CASCADE,
+    session_id INTEGER NOT NULL REFERENCES rehearsal_sessions(id) ON DELETE CASCADE,
+    slide_n INTEGER NOT NULL,
+    part INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL,
+    before_text TEXT NOT NULL,
+    after_text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rehearsal_slide_edits_script
+    ON rehearsal_slide_edits(script_id, slide_n, id);
 """
 
 
@@ -78,6 +100,28 @@ class RehearsalSession:
     feedback_json: str | None
     feedback_error: str | None
     feedback_model: str | None
+    script_id: int | None
+
+
+@dataclass(frozen=True)
+class WorkingScript:
+    id: int
+    source_path: str
+    markdown: str
+    seeded_at: str
+
+
+@dataclass(frozen=True)
+class SlideEdit:
+    id: int
+    script_id: int
+    session_id: int
+    slide_n: int
+    part: int
+    elapsed_ms: int
+    before_text: str
+    after_text: str
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -108,7 +152,17 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn = open_connection(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(rehearsal_sessions)")}
+    if "script_id" not in cols:
+        conn.execute(
+            "ALTER TABLE rehearsal_sessions"
+            " ADD COLUMN script_id INTEGER REFERENCES rehearsal_scripts(id)"
+        )
 
 
 def _session(row: sqlite3.Row) -> RehearsalSession:
@@ -125,6 +179,7 @@ def _session(row: sqlite3.Row) -> RehearsalSession:
         feedback_json=row["feedback_json"],
         feedback_error=row["feedback_error"],
         feedback_model=row["feedback_model"],
+        script_id=row["script_id"],
     )
 
 
@@ -155,12 +210,13 @@ def create_session(
     script_json: str,
     script_path: str | None,
     language: str = "pt",
+    script_id: int | None = None,
 ) -> int:
     cur = conn.execute(
         "INSERT INTO rehearsal_sessions"
-        " (started_at, language, pause_threshold_ms, script_json, script_path)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (_now(), language, pause_threshold_ms, script_json, script_path),
+        " (started_at, language, pause_threshold_ms, script_json, script_path, script_id)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (_now(), language, pause_threshold_ms, script_json, script_path, script_id),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid
@@ -312,3 +368,75 @@ def sessions_with_pending_feedback(conn: sqlite3.Connection) -> list[int]:
         " WHERE status = 'finished' AND feedback_status = 'pending' ORDER BY id"
     ).fetchall()
     return [r["id"] for r in rows]
+
+
+def get_working_script(conn: sqlite3.Connection, source_path: str) -> WorkingScript | None:
+    row = conn.execute(
+        "SELECT * FROM rehearsal_scripts WHERE source_path = ?", (source_path,)
+    ).fetchone()
+    if row is None:
+        return None
+    return WorkingScript(
+        id=row["id"],
+        source_path=row["source_path"],
+        markdown=row["markdown"],
+        seeded_at=row["seeded_at"],
+    )
+
+
+def create_working_script(conn: sqlite3.Connection, source_path: str, markdown: str) -> int:
+    cur = conn.execute(
+        "INSERT INTO rehearsal_scripts (source_path, markdown, seeded_at) VALUES (?, ?, ?)",
+        (source_path, markdown, _now()),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def insert_edit(
+    conn: sqlite3.Connection,
+    *,
+    script_id: int,
+    session_id: int,
+    slide_n: int,
+    part: int,
+    elapsed_ms: int,
+    before_text: str,
+    after_text: str,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO rehearsal_slide_edits (script_id, session_id, slide_n, part, elapsed_ms,"
+        " before_text, after_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (script_id, session_id, slide_n, part, elapsed_ms, before_text, after_text, _now()),
+    )
+    assert cur.lastrowid is not None
+    return cur.lastrowid
+
+
+def list_edits(conn: sqlite3.Connection, session_id: int) -> list[SlideEdit]:
+    rows = conn.execute(
+        "SELECT * FROM rehearsal_slide_edits WHERE session_id = ? ORDER BY id", (session_id,)
+    ).fetchall()
+    return [
+        SlideEdit(
+            id=r["id"],
+            script_id=r["script_id"],
+            session_id=r["session_id"],
+            slide_n=r["slide_n"],
+            part=r["part"],
+            elapsed_ms=r["elapsed_ms"],
+            before_text=r["before_text"],
+            after_text=r["after_text"],
+            created_at=r["created_at"],
+        )
+        for r in rows
+    ]
+
+
+def latest_texts(conn: sqlite3.Connection, script_id: int) -> dict[int, str]:
+    """slide_n -> after_text of the newest edit of that slide, across all sessions."""
+    rows = conn.execute(
+        "SELECT slide_n, after_text FROM rehearsal_slide_edits WHERE script_id = ? ORDER BY id",
+        (script_id,),
+    ).fetchall()
+    return {r["slide_n"]: r["after_text"] for r in rows}

@@ -35,6 +35,7 @@ def session() -> RehearsalSession:
         None,
         None,
         None,
+        None,
     )
 
 

@@ -165,3 +165,92 @@ def test_sessions_with_pending_feedback(conn: sqlite3.Connection) -> None:
     rdb.set_feedback(conn, b, "done", feedback_json="{}")
     rdb.set_feedback(conn, c, "pending")
     assert rdb.sessions_with_pending_feedback(conn) == [a]
+
+
+OLD_SESSIONS_DDL = """
+CREATE TABLE rehearsal_sessions (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'recording'
+        CHECK (status IN ('recording', 'finished', 'abandoned')),
+    language TEXT NOT NULL DEFAULT 'pt',
+    pause_threshold_ms INTEGER NOT NULL,
+    script_json TEXT NOT NULL,
+    script_path TEXT,
+    feedback_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (feedback_status IN ('none', 'pending', 'done', 'failed', 'unavailable')),
+    feedback_json TEXT,
+    feedback_error TEXT,
+    feedback_model TEXT
+);
+"""
+
+
+def test_working_script_round_trip(conn: sqlite3.Connection) -> None:
+    assert rdb.get_working_script(conn, "/a.md") is None
+    sid = rdb.create_working_script(conn, "/a.md", "# t\n")
+    ws = rdb.get_working_script(conn, "/a.md")
+    assert ws is not None and ws.id == sid and ws.markdown == "# t\n"
+
+
+def _two_sessions(conn: sqlite3.Connection, script_id: int) -> tuple[int, int]:
+    return tuple(  # type: ignore[return-value]
+        rdb.create_session(
+            conn, pause_threshold_ms=250, script_json="{}", script_path=None, script_id=script_id
+        )
+        for _ in range(2)
+    )
+
+
+def _edit(
+    conn: sqlite3.Connection, script_id: int, session_id: int, slide_n: int, part: int, after: str
+) -> int:
+    return rdb.insert_edit(
+        conn,
+        script_id=script_id,
+        session_id=session_id,
+        slide_n=slide_n,
+        part=part,
+        elapsed_ms=part * 1000,
+        before_text="before",
+        after_text=after,
+    )
+
+
+def test_edits_latest_per_slide_across_sessions(conn: sqlite3.Connection) -> None:
+    script_id = rdb.create_working_script(conn, "/a.md", "# t\n")
+    s1, s2 = _two_sessions(conn, script_id)
+    _edit(conn, script_id, s1, 2, 1, "b")
+    _edit(conn, script_id, s1, 2, 2, "c")
+    _edit(conn, script_id, s2, 1, 1, "y")
+    assert rdb.latest_texts(conn, script_id) == {1: "y", 2: "c"}
+    assert [e.after_text for e in rdb.list_edits(conn, s1)] == ["b", "c"]
+    got = rdb.get_session(conn, s1)
+    assert got is not None and got.script_id == script_id
+
+
+def test_deleting_the_working_script_cascades_its_edits(conn: sqlite3.Connection) -> None:
+    script_id = rdb.create_working_script(conn, "/a.md", "# t\n")
+    s1, _ = _two_sessions(conn, script_id)
+    _edit(conn, script_id, s1, 1, 1, "b")
+    conn.execute("UPDATE rehearsal_sessions SET script_id = NULL")
+    conn.execute("DELETE FROM rehearsal_scripts")
+    assert conn.execute("SELECT COUNT(*) FROM rehearsal_slide_edits").fetchone()[0] == 0
+
+
+def test_old_database_without_script_id_is_migrated(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_SESSIONS_DDL)
+    raw.execute(
+        "INSERT INTO rehearsal_sessions (started_at, pause_threshold_ms, script_json)"
+        " VALUES ('2026-11-09T10:00:00', 250, '{}')"
+    )
+    raw.commit()
+    raw.close()
+    conn = rdb.connect(path)
+    got = rdb.get_session(conn, 1)
+    assert got is not None and got.script_id is None
+    assert "script_id" in {r[1] for r in conn.execute("PRAGMA table_info(rehearsal_sessions)")}
+    rdb.connect(path)

@@ -392,6 +392,16 @@ class RehearsalService:
         db.set_segment_analysis(conn, segment_id, "pending")
         self._enqueue_analysis(segment_id)
 
+    def segment_audio(self, conn: sqlite3.Connection, session_id: int, segment_id: int) -> Path:
+        """The segment's audio as uploaded (not the 16 kHz analysis copy), for playback."""
+        segment = db.get_segment(conn, segment_id)
+        if segment is None or segment.session_id != session_id:
+            raise RehearsalNotFound(f"segment {segment_id} in session {session_id}")
+        path = Path(segment.raw_wav_path)
+        if not path.is_file():
+            raise RehearsalNotFound(f"Áudio do trecho {segment_id} não encontrado.")
+        return path
+
     def finish(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)
         if session.status != "recording":

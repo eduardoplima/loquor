@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from loquor.rehearsal import db
@@ -173,6 +173,14 @@ def build_router(service: RehearsalService) -> APIRouter:
         except _ERRORS as error:
             raise _http(error) from error
         return {"segment_id": segment_id, "analysis_status": "pending"}
+
+    @router.get("/sessions/{session_id}/segments/{segment_id}/audio")
+    def segment_audio(session_id: int, segment_id: int, conn: RehearsalConn) -> FileResponse:
+        try:
+            path = service.segment_audio(conn, session_id, segment_id)
+        except _ERRORS as error:
+            raise _http(error) from error
+        return FileResponse(path, media_type="audio/wav")
 
     @router.post("/sessions/{session_id}/finish")
     def finish(session_id: int, conn: RehearsalConn) -> dict[str, Any]:

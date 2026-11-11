@@ -112,10 +112,12 @@ def test_slides_expose_their_segments_with_status() -> None:
     r = build_report(session(), segments(), lambda sid: IVS[sid], 250)
     d = json.loads(json.dumps(report_json(r)))
     assert d["slides"][0]["segments"] == [
-        {"id": 1, "part": 0, "analysis_status": "done"},
-        {"id": 2, "part": 1, "analysis_status": "done"},
+        {"id": 1, "part": 0, "analysis_status": "done", "duration_ms": 5000},
+        {"id": 2, "part": 1, "analysis_status": "done", "duration_ms": 5000},
     ]
-    assert d["slides"][1]["segments"] == [{"id": 3, "part": 0, "analysis_status": "pending"}]
+    assert d["slides"][1]["segments"] == [
+        {"id": 3, "part": 0, "analysis_status": "pending", "duration_ms": 5000}
+    ]
 
 
 def test_report_texts_before_and_after_with_edits() -> None:

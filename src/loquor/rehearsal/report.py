@@ -38,6 +38,7 @@ class SegmentRef:
     id: int
     part: int
     analysis_status: AnalysisStatus
+    duration_ms: int
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ def build_report(
                 transcript=" ".join(texts) if metrics.analysed else None,
                 analysis_status=_slide_status(segs) if segs else "none",
                 timeline=timeline,
-                segments=[SegmentRef(s.id, s.part, s.analysis_status) for s in segs],
+                segments=[SegmentRef(s.id, s.part, s.analysis_status, s.duration_ms) for s in segs],
                 text_before=before[slide.n],
                 text_after=slide.text,
                 edited=bool(slide_edits),

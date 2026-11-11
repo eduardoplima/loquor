@@ -245,9 +245,8 @@ def test_reanalyze_route_requeues_a_failed_segment(tmp_path: Path) -> None:
         failed = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
         r = client.post(f"/api/rehearsal/sessions/{sid}/segments/{seg_id}/reanalyze")
         after = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
-    assert failed["slides"][0]["segments"] == [
-        {"id": seg_id, "part": 1, "analysis_status": "failed"}
-    ]
+    [ref] = failed["slides"][0]["segments"]
+    assert (ref["id"], ref["part"], ref["analysis_status"]) == (seg_id, 1, "failed")
     assert r.status_code == 200
     assert r.json() == {"segment_id": seg_id, "analysis_status": "pending"}
     assert after["slides"][0]["analysis_status"] == "done"  # the inline queue ran it
@@ -405,3 +404,33 @@ def test_put_script_slide_errors(tmp_path: Path) -> None:
         assert put_slide(client, 2, "Depois.").status_code == 200
     with make_client(tmp_path / "noscript", script=False) as client:
         assert put_slide(client, 2, "Texto.").status_code == 404
+
+
+def test_segment_audio_serves_the_raw_capture(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg = post_segment(client, sid, 1).json()["segment_id"]
+        resp = client.get(f"/api/rehearsal/sessions/{sid}/segments/{seg}/audio")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("audio/wav")
+        assert resp.content == SPEECH  # the bytes as uploaded, not the 16 kHz analysis copy
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+    [ref] = report["slides"][0]["segments"]
+    assert ref["id"] == seg
+    assert ref["duration_ms"] > 0
+
+
+def test_segment_audio_not_found_cases(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        seg = post_segment(client, sid, 1).json()["segment_id"]
+        other = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        base = "/api/rehearsal/sessions"
+        assert client.get(f"{base}/{other}/segments/{seg}/audio").status_code == 404
+        assert client.get(f"{base}/{sid}/segments/999/audio").status_code == 404
+        assert client.get(f"{base}/999/segments/{seg}/audio").status_code == 404
+        raw = next((tmp_path / "data" / "rehearsal-recordings").glob("*.raw.wav"))
+        raw.unlink()
+        gone = client.get(f"/api/rehearsal/sessions/{sid}/segments/{seg}/audio")
+        assert gone.status_code == 404
+        assert "não encontrado" in gone.json()["detail"]

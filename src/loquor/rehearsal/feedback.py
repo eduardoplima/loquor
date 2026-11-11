@@ -38,6 +38,7 @@ class FeedbackSlide:
     script_text: str
     transcript: str | None
     status: SlideFeedbackStatus
+    edited: bool = False
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,11 @@ def feedback_to_json(f: Feedback) -> str:
     return json.dumps(asdict(f), ensure_ascii=False)
 
 
-def build_feedback_request(script: Script, segments: list[Segment]) -> FeedbackRequest:
+def build_feedback_request(
+    script: Script,
+    segments: list[Segment],
+    edited_slides: set[int] | frozenset[int] = frozenset(),
+) -> FeedbackRequest:
     """Every slide up to the last one recorded. Slides after it were never reached (the take
     ended early) and are left out; a slide before it with no segment lost its upload and is
     marked unrecorded, never skipped."""
@@ -133,6 +138,7 @@ def build_feedback_request(script: Script, segments: list[Segment]) -> FeedbackR
                 script_text=slide.text,
                 transcript=transcript,
                 status=status,
+                edited=slide.n in edited_slides,
             )
         )
     return FeedbackRequest(slides)
@@ -258,10 +264,11 @@ def feedback_request_text(request: FeedbackRequest) -> str:
     blocks = []
     for slide in request.slides:
         said = _STATUS_TEXT.get(slide.status) or _data(slide.transcript or "")
+        label = "ROTEIRO (roteiro editado durante esta tomada)" if slide.edited else "ROTEIRO"
         blocks.append(
             f"S{slide.n} — {_data(slide.title)} "
             f"(planejado {_clock(slide.target_s)}, falado {_clock(slide.actual_s)})\n"
-            f"ROTEIRO:\n{_data(slide.script_text)}\n"
+            f"{label}:\n{_data(slide.script_text)}\n"
             f"TRANSCRIÇÃO:\n{said}"
         )
     return "\n\n".join(blocks)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -15,6 +15,7 @@ from loquor.rehearsal.db import (
     RehearsalSession,
     Segment,
     SessionStatus,
+    SlideEdit,
 )
 from loquor.rehearsal.metrics import (
     CheckpointRow,
@@ -26,6 +27,7 @@ from loquor.rehearsal.metrics import (
     totals,
 )
 from loquor.rehearsal.script import script_from_json
+from loquor.rehearsal.service import session_final_script
 
 # A slide with no segment at all has nothing to analyse: "none", not "done".
 SlideStatus = AnalysisStatus | Literal["none"]
@@ -39,6 +41,14 @@ class SegmentRef:
 
 
 @dataclass(frozen=True)
+class EditRef:
+    id: int
+    part: int
+    elapsed_ms: int
+    created_at: str
+
+
+@dataclass(frozen=True)
 class SlideReport:
     metrics: SlideMetrics
     title: str
@@ -46,6 +56,10 @@ class SlideReport:
     analysis_status: SlideStatus
     timeline: list[Interval]  # all parts concatenated, offset by earlier parts' durations
     segments: list[SegmentRef]
+    text_before: str  # the slide as it stood when the take began
+    text_after: str  # the slide as it stood at the end, after this take's edits
+    edited: bool
+    edits: list[EditRef]
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,7 @@ class RehearsalReport:
     threshold_ms: int
     analysis_pending: int
     slides: list[SlideReport]
+    slides_edited: int
     checkpoints: list[CheckpointRow]
     totals: Totals
     feedback_status: FeedbackStatus
@@ -77,8 +92,11 @@ def build_report(
     segments: list[Segment],
     intervals_of: Callable[[int], list[Interval]],
     threshold_ms: int,
+    edits: Sequence[SlideEdit] = (),
 ) -> RehearsalReport:
-    script = script_from_json(session.script_json)
+    before = {s.n: s.text for s in script_from_json(session.script_json).slides}
+    script = session_final_script(session, list(edits))
+    ordered_edits = sorted(edits, key=lambda e: e.id)
     slide_reports: list[SlideReport] = []
     all_words: list[str] = []
     for slide in script.slides:
@@ -98,6 +116,7 @@ def build_report(
             ]
             offset += seg.duration_ms
             texts += [w.text for w in words]
+        slide_edits = [e for e in ordered_edits if e.slide_n == slide.n]
         metrics = slide_metrics(slide, parts, threshold_ms)
         if metrics.analysed:
             all_words += texts
@@ -109,6 +128,10 @@ def build_report(
                 analysis_status=_slide_status(segs) if segs else "none",
                 timeline=timeline,
                 segments=[SegmentRef(s.id, s.part, s.analysis_status) for s in segs],
+                text_before=before[slide.n],
+                text_after=slide.text,
+                edited=bool(slide_edits),
+                edits=[EditRef(e.id, e.part, e.elapsed_ms, e.created_at) for e in slide_edits],
             )
         )
     metrics_list = [s.metrics for s in slide_reports]
@@ -120,6 +143,7 @@ def build_report(
         threshold_ms=threshold_ms,
         analysis_pending=sum(1 for s in segments if s.analysis_status in ("pending", "running")),
         slides=slide_reports,
+        slides_edited=sum(1 for s in slide_reports if s.edited),
         checkpoints=checkpoint_rows(script, metrics_list),
         totals=totals(script, metrics_list, threshold_ms, all_words),
         feedback_status=session.feedback_status,

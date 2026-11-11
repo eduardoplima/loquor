@@ -1,8 +1,8 @@
 import json
 
 from loquor.models import Interval
-from loquor.rehearsal.db import AnalysisStatus, RehearsalSession, Segment
-from loquor.rehearsal.report import build_report, report_json, session_summary
+from loquor.rehearsal.db import AnalysisStatus, RehearsalSession, Segment, SlideEdit
+from loquor.rehearsal.report import EditRef, build_report, report_json, session_summary
 from loquor.rehearsal.script import Checkpoint, Script, ScriptSlide
 
 SCRIPT = Script(
@@ -116,3 +116,22 @@ def test_slides_expose_their_segments_with_status() -> None:
         {"id": 2, "part": 1, "analysis_status": "done"},
     ]
     assert d["slides"][1]["segments"] == [{"id": 3, "part": 0, "analysis_status": "pending"}]
+
+
+def test_report_texts_before_and_after_with_edits() -> None:
+    edits = [SlideEdit(1, 1, 1, 2, 1, 61_000, "c d", "c d e", "2026-11-09T10:01:01")]
+    r = build_report(session(), segments(), lambda sid: IVS[sid], 250, edits)
+    s2 = r.slides[1]
+    assert (s2.text_before, s2.text_after, s2.edited) == ("c d", "c d e", True)
+    assert s2.metrics.words_scripted == 3
+    assert s2.edits == [EditRef(1, 1, 61_000, "2026-11-09T10:01:01")]
+    assert r.slides[0].edited is False
+    assert r.slides[0].text_before == r.slides[0].text_after
+    assert r.slides_edited == 1
+
+
+def test_report_without_edits_has_before_equal_after() -> None:
+    r = build_report(session(), segments(), lambda sid: IVS[sid], 250)
+    for s in r.slides:
+        assert s.text_before == s.text_after and not s.edited and s.edits == []
+    assert r.slides_edited == 0

@@ -390,9 +390,11 @@ class RehearsalService:
                 return
             model = self.feedback.name
             try:
+                edits = db.list_edits(conn, session_id)
                 request = build_feedback_request(
-                    session_final_script(session, db.list_edits(conn, session_id)),
+                    session_final_script(session, edits),
                     db.list_segments(conn, session_id),
+                    {e.slide_n for e in edits},
                 )
                 result = self.feedback.assess(request)
             except FeedbackUnavailable as error:

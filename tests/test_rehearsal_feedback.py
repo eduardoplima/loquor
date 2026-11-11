@@ -293,3 +293,13 @@ def test_build_request_marks_a_gap_before_the_last_recorded_slide() -> None:
     ]
     assert "S2 — Divisor" in feedback_request_text(request)
     assert "(sem gravação)" in feedback_request_text(request)
+
+
+def test_feedback_request_marks_edited_slides() -> None:
+    script = parse_script(FIXTURE.read_text(encoding="utf-8"))
+    segments = [_segment(1, 1, 31_000, ["bom"]), _segment(2, 2, 5_000, ["começo"])]
+    request = build_feedback_request(script, segments, {2})
+    assert [s.edited for s in request.slides] == [False, True]
+    text = feedback_request_text(request)
+    assert text.count("ROTEIRO (roteiro editado durante esta tomada):") == 1
+    assert text.count("ROTEIRO:\n") == 1

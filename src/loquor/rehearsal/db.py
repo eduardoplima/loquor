@@ -192,12 +192,19 @@ def _migrate_edits_nullable_session(conn: sqlite3.Connection) -> None:
     notnull = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(rehearsal_slide_edits)")}
     if notnull.get("session_id") != 1:
         return
-    with transaction(conn):
-        conn.execute(f"CREATE TABLE rehearsal_slide_edits_new ({_EDITS_COLUMNS})")
-        conn.execute("INSERT INTO rehearsal_slide_edits_new SELECT * FROM rehearsal_slide_edits")
-        conn.execute("DROP TABLE rehearsal_slide_edits")
-        conn.execute("ALTER TABLE rehearsal_slide_edits_new RENAME TO rehearsal_slide_edits")
-        conn.execute(_EDITS_INDEX)
+    # SQLite's rebuild procedure: orphans left by a reseed with foreign keys off survive as is.
+    conn.execute("PRAGMA foreign_keys = OFF")  # only takes effect outside a transaction
+    try:
+        with transaction(conn):
+            conn.execute(f"CREATE TABLE rehearsal_slide_edits_new ({_EDITS_COLUMNS})")
+            conn.execute(
+                "INSERT INTO rehearsal_slide_edits_new SELECT * FROM rehearsal_slide_edits"
+            )
+            conn.execute("DROP TABLE rehearsal_slide_edits")
+            conn.execute("ALTER TABLE rehearsal_slide_edits_new RENAME TO rehearsal_slide_edits")
+            conn.execute(_EDITS_INDEX)
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _session(row: sqlite3.Row) -> RehearsalSession:

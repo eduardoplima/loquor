@@ -381,3 +381,27 @@ def test_old_edits_table_is_rebuilt_with_nullable_session(tmp_path: Path) -> Non
     conn.execute("DELETE FROM rehearsal_scripts")  # the cascade survived the rebuild
     assert conn.execute("SELECT COUNT(*) FROM rehearsal_slide_edits").fetchone()[0] == 0
     rdb.connect(path)  # idempotent
+
+
+def test_old_edits_table_rebuild_keeps_an_orphaned_edit(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    raw = sqlite3.connect(path)  # foreign keys off, as the sqlite3 CLI
+    raw.executescript(OLD_SESSIONS_DDL + OLD_EDITS_DDL)
+    raw.execute(
+        "INSERT INTO rehearsal_scripts (source_path, markdown, seeded_at)"
+        " VALUES ('/a.md', '# t', 'x')"
+    )
+    raw.execute(
+        "INSERT INTO rehearsal_slide_edits (script_id, session_id, slide_n, part, elapsed_ms,"
+        " before_text, after_text, created_at) VALUES (1, 99, 2, 1, 5, 'a', 'b', 'x')"
+    )
+    raw.commit()
+    raw.close()
+    conn = rdb.connect(path)
+    cols = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(rehearsal_slide_edits)")}
+    assert cols["session_id"] == 0
+    rows = conn.execute(
+        "SELECT id, script_id, session_id, after_text FROM rehearsal_slide_edits"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [(1, 1, 99, "b")]
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1

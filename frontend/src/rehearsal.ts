@@ -830,6 +830,7 @@ export function initRehearsal(): RehearsalViewHandle {
         viewingScript = true;
         stopPolling();
         reportRun += 1;
+        generation += 1; // a load or mic request in flight must not land on the review page
         releaseMic();
         uploadText = "";
         captureText = "";

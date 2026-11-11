@@ -128,6 +128,13 @@ export interface SegmentReceipt {
   capture_verification: { ok: boolean; problems: string[] };
 }
 
+export interface EditReceipt {
+  edit_id: number;
+  slide_n: number;
+  text: string;
+  word_count: number;
+}
+
 /** An HTTP error from the rehearsal routes, carrying the server's `detail` text. */
 export class RehearsalError extends Error {
   constructor(
@@ -154,6 +161,9 @@ const post = (body?: unknown): RequestInit =>
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 
 const BASE = "/api/rehearsal";
+
+/** The working script as it stands now, edits applied, as a `.md` file. */
+export const DOWNLOAD_URL = "/api/rehearsal/script/download";
 
 export async function getScript(): Promise<Script> {
   return parse(await fetch(`${BASE}/script`));
@@ -217,6 +227,15 @@ export async function uploadSegment(
       return null;
     throw error;
   }
+}
+
+/** Saves a typed change to a slide's script, made while paused at this part. A refused text
+ * (422) or an unchanged one (409) is a `RehearsalError` that a retry would not fix. */
+export async function saveEdit(
+  sessionId: number,
+  meta: { slide_n: number; part: number; elapsed_ms: number; text: string },
+): Promise<EditReceipt> {
+  return parse(await fetch(`${BASE}/sessions/${sessionId}/edits`, post(meta)));
 }
 
 /** Closes the session. A resend after a lost response finds it finished: that is success. */

@@ -1562,11 +1562,34 @@ body[data-game-phase="narrating"] .game-speaker::before {
   color: var(--ink);
   pointer-events: none;
 }
-.rehearsal[data-phase="paused"] .rehearsal-deck-pane iframe {
+.rehearsal[data-phase="paused"] .rehearsal-deck-pane iframe,
+.rehearsal[data-phase="editing"] .rehearsal-deck-pane iframe {
   opacity: 0.3;
 }
-.rehearsal[data-phase="paused"] .rehearsal-paused {
+.rehearsal[data-phase="paused"] .rehearsal-paused,
+.rehearsal[data-phase="editing"] .rehearsal-paused {
   display: flex;
+}
+.rehearsal-editor {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40vh;
+  resize: vertical;
+  font-family: Georgia, serif;
+  font-size: 1.35rem;
+  line-height: 1.6;
+  color: var(--ink);
+  background: #fffdf5;
+  border: 1px dashed var(--green);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+.rehearsal-download {
+  display: block;
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 .rehearsal-note {
   color: var(--muted);

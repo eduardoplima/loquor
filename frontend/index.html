@@ -357,6 +357,7 @@
         </header>
         <div id="rehearsal-setup" class="rehearsal-setup" hidden>
           <button id="rehearsal-start" type="button" class="primary">Começar</button>
+          <a id="rehearsal-download" class="rehearsal-download" href="/api/rehearsal/script/download" download>Baixar roteiro atual (.md)</a>
         </div>
         <div id="rehearsal-take" class="rehearsal-take" hidden>
           <article id="rehearsal-script" class="rehearsal-script"></article>
@@ -367,11 +368,12 @@
           </div>
         </div>
         <div id="rehearsal-controls" class="rehearsal-controls">
+          <button id="rehearsal-resume" type="button" hidden>Retomar</button>
           <button id="rehearsal-finish" type="button" hidden>Encerrar</button>
           <button id="rehearsal-retry" type="button" hidden>Tentar de novo</button>
           <p class="rehearsal-keys">
             <kbd>Espaço</kbd> começar / pausar / retomar · <kbd>→</kbd> próximo slide ·
-            <kbd>Esc</kbd> duas vezes: encerrar
+            <kbd>Esc</kbd> sai da edição; duas vezes: encerrar
           </p>
         </div>
         <p id="rehearsal-status" class="rehearsal-status" role="status" aria-live="polite"></p>

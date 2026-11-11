@@ -7,6 +7,7 @@ import {
   isDuplicateSegment,
   isRetryableUpload,
   reanalyzeSegment,
+  saveEdit,
   uploadSegment,
 } from "./rehearsalApi";
 
@@ -109,5 +110,37 @@ describe("isRetryableUpload", () => {
     expect(isRetryableUpload(new RehearsalError(500, "x"))).toBe(true);
     expect(isRetryableUpload(new RehearsalError(429, "x"))).toBe(true);
     expect(isRetryableUpload(new TypeError("Failed to fetch"))).toBe(true);
+  });
+});
+
+describe("saveEdit", () => {
+  const edit = { slide_n: 2, part: 1, elapsed_ms: 61000, text: "Novo texto." };
+
+  it("posts the edit and returns the receipt", async () => {
+    const receipt = { edit_id: 5, slide_n: 2, text: "Novo texto.", word_count: 2 };
+    const fetch = reply(201, receipt);
+    vi.stubGlobal("fetch", fetch);
+    await expect(saveEdit(1, edit)).resolves.toEqual(receipt);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/rehearsal/sessions/1/edits");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual(edit);
+  });
+
+  it("maps a refused text to a permanent RehearsalError with the detail", async () => {
+    vi.stubGlobal("fetch", reply(422, { detail: "Uma linha não pode começar com '## '." }));
+    const error = await saveEdit(1, edit).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RehearsalError);
+    expect((error as RehearsalError).status).toBe(422);
+    expect((error as RehearsalError).message).toBe("Uma linha não pode começar com '## '.");
+    expect(isRetryableUpload(error)).toBe(false);
+  });
+
+  it("maps an unchanged text to a permanent RehearsalError", async () => {
+    vi.stubGlobal("fetch", reply(409, { detail: "texto igual ao atual" }));
+    const error = await saveEdit(1, edit).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RehearsalError);
+    expect((error as RehearsalError).message).toBe("texto igual ao atual");
+    expect(isRetryableUpload(error)).toBe(false);
   });
 });

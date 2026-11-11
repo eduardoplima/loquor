@@ -15,6 +15,7 @@ import {
   listRehearsals,
   reanalyzeSegment,
   retryFeedback,
+  saveEdit,
   uploadSegment,
   type RehearsalReport,
   type Script,
@@ -27,7 +28,7 @@ import {
   type RehearsalState,
 } from "./rehearsalPhase";
 import { escapeHtml } from "./ui";
-import { UploadQueue } from "./uploadQueue";
+import { UploadQueue, type QueueItem } from "./uploadQueue";
 
 const PAUSE_THRESHOLD_MS = 250;
 const CLOCK_TICK_MS = 500;
@@ -63,6 +64,7 @@ export function initRehearsal(): RehearsalViewHandle {
   const statusEl = el("rehearsal-status");
   const startBtn = el<HTMLButtonElement>("rehearsal-start");
   const finishBtn = el<HTMLButtonElement>("rehearsal-finish");
+  const resumeBtn = el<HTMLButtonElement>("rehearsal-resume");
   const retryBtn = el<HTMLButtonElement>("rehearsal-retry");
   const controlsEl = el("rehearsal-controls");
   const reportEl = el("rehearsal-report");
@@ -72,7 +74,7 @@ export function initRehearsal(): RehearsalViewHandle {
   const sessionsEl = document.createElement("ul");
   sessionsEl.id = "rehearsal-sessions";
   sessionsEl.className = "rehearsal-sessions";
-  setupEl.append(summaryEl, sessionsEl);
+  setupEl.append(summaryEl, el("rehearsal-download"), sessionsEl); // the link under the summary
 
   const recorder = new PcmRecorder();
   let state: RehearsalState = initialRehearsalState;
@@ -82,7 +84,9 @@ export function initRehearsal(): RehearsalViewHandle {
   /** Bumped by releaseMic(): a request issued before it closes its stream when it lands. */
   let micEpoch = 0;
   let sessionId: number | null = null;
-  let queue: UploadQueue | null = null;
+  let queue: UploadQueue<QueueItem> | null = null;
+  /** The current slide's script in a textarea, while paused; null once resumed. */
+  let editor: HTMLTextAreaElement | null = null;
   /** Bumped by hide(): async work started before it must not touch the view after. */
   let generation = 0;
   let loading = false;
@@ -146,9 +150,11 @@ export function initRehearsal(): RehearsalViewHandle {
     clockEl.hidden = viewingReport;
     startBtn.disabled = phase !== "ready" || starting;
     startBtn.textContent = starting ? "Preparando…" : "Começar";
-    finishBtn.hidden = !(phase === "recording" || phase === "paused" || (phase === "finishing" && skipFailed));
+    const halted = phase === "paused" || phase === "editing";
+    finishBtn.hidden = !(phase === "recording" || halted || (phase === "finishing" && skipFailed));
     finishBtn.textContent = phase === "finishing" ? "Encerrar sem os trechos" : "Encerrar";
     finishBtn.disabled = phase === "finishing" && completing;
+    resumeBtn.hidden = viewingReport || !halted;
     retryBtn.hidden = !(phase === "finishing" && !completing);
     retryBtn.disabled = completing;
     if (script && state.slide > 0) {
@@ -193,6 +199,7 @@ export function initRehearsal(): RehearsalViewHandle {
       .split(/\n\s*\n/)
       .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, "<br>")}</p>`)
       .join("");
+    editor = null;
     scriptEl.innerHTML = `<h2>S${slide.n} — ${escapeHtml(slide.title)}</h2>${paragraphs}`;
     scriptEl.scrollTop = 0;
     driveDeck(n);
@@ -364,9 +371,18 @@ export function initRehearsal(): RehearsalViewHandle {
 
   // --- the take ----------------------------------------------------------------------------
 
-  function makeQueue(id: number, settings: MediaTrackSettings): UploadQueue {
+  function makeQueue(id: number, settings: MediaTrackSettings): UploadQueue<QueueItem> {
     const opts = { isRetryable: isRetryableUpload };
-    const q = new UploadQueue(async (item) => {
+    const q = new UploadQueue<QueueItem>(async (item) => {
+      if (item.kind === "edit") {
+        await saveEdit(id, {
+          slide_n: item.slide,
+          part: item.part,
+          elapsed_ms: item.elapsedMs,
+          text: item.text,
+        });
+        return;
+      }
       const receipt = await uploadSegment(id, item.blob, settings, {
         slide_n: item.slide,
         part: item.part,
@@ -443,6 +459,7 @@ export function initRehearsal(): RehearsalViewHandle {
     if (!queue) return;
     const blob = recorder.cut();
     queue.push({
+      kind: "segment",
       slide: state.slide,
       part: state.part,
       blob,
@@ -470,19 +487,81 @@ export function initRehearsal(): RehearsalViewHandle {
     cutAndPush();
     stopClock();
     dispatch({ type: "PAUSE" });
-    say("Pausado. Espaço para retomar.");
+    openEditor();
+  }
+
+  /** Replaces the slide's rendered text with a textarea holding it, focused, caret at the end. */
+  function openEditor(): void {
+    if (!script || state.phase !== "paused") return;
+    const slide = script.slides[state.slide - 1];
+    const h2 = document.createElement("h2");
+    h2.textContent = `S${slide.n} — ${slide.title}`;
+    const textarea = document.createElement("textarea");
+    textarea.id = "rehearsal-editor";
+    textarea.className = "rehearsal-editor";
+    textarea.lang = "pt-BR";
+    textarea.spellcheck = false;
+    textarea.value = slide.text;
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return; // everything else is typing
+      event.stopPropagation(); // not an Esc towards finishing the take
+      event.preventDefault();
+      closeEditor();
+    });
+    textarea.addEventListener("focus", () => {
+      if (editor !== textarea || state.phase !== "paused") return;
+      dispatch({ type: "EDIT" }); // clicked back into the text
+      say("Pausado · editando. Esc sai da edição.");
+    });
+    scriptEl.replaceChildren(h2, textarea);
+    scriptEl.scrollTop = 0;
+    editor = textarea;
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    dispatch({ type: "EDIT" }); // in case focus() did not fire (window not focused)
+    say("Pausado · editando. Esc sai da edição.");
+  }
+
+  /** Leaves the textarea (it stays on screen): a changed, non-blank text is queued as an edit
+   * and becomes the slide's text; a blank one is put back. Safe with no editor open. Returns
+   * whether a blank text was discarded. */
+  function closeEditor(): boolean {
+    const textarea = editor;
+    if (!textarea || !script) return false;
+    const slide = script.slides[state.slide - 1];
+    const text = textarea.value;
+    const blank = text.trim() === "";
+    if (blank) textarea.value = slide.text;
+    else if (text !== slide.text && queue) {
+      queue.push({
+        kind: "edit",
+        slide: state.slide,
+        part: state.part,
+        elapsedMs: Math.round(elapsedMs), // the clock is stopped while paused
+        text,
+      });
+      slide.text = text; // local copy; the server normalises its own
+    }
+    textarea.blur();
+    escArmedAt = null; // the Esc that left the edit is not the first of two to finish
+    if (state.phase === "editing") dispatch({ type: "EDIT_DONE" });
+    say(blank ? "Texto vazio: edição não salva." : "Pausado. Espaço para retomar.", blank);
+    return blank;
   }
 
   function resume(): void {
-    if (state.phase !== "paused") return;
+    if (state.phase !== "paused" && state.phase !== "editing") return;
+    const discarded = closeEditor();
     recorder.cut(); // what the mic heard while paused is dropped
     partStartedMs = now();
     startClock();
     dispatch({ type: "RESUME" });
-    say("Gravando.");
+    showSlide(state.slide); // the rendered (perhaps edited) text replaces the textarea
+    say(discarded ? "Gravando. Texto vazio: edição não salva." : "Gravando.");
   }
 
   function finish(): void {
+    if (state.phase === "editing" || state.phase === "paused") closeEditor(); // saves first
     if (state.phase === "recording") cutAndPush();
     if (state.phase !== "recording" && state.phase !== "paused") return;
     stopClock();
@@ -506,7 +585,9 @@ export function initRehearsal(): RehearsalViewHandle {
       if (failed.length > 0 && !ignoreFailed) {
         skipFailed = true;
         say(
-          `${failed.length} ${failed.length === 1 ? "trecho não foi enviado" : "trechos não foram enviados"}. Tente de novo, ou encerre sem eles.`,
+          failed.length === 1
+            ? "1 envio falhou. Tente de novo, ou encerre sem ele."
+            : `${failed.length} envios falharam. Tente de novo, ou encerre sem eles.`,
           true,
         );
         return;
@@ -572,7 +653,7 @@ export function initRehearsal(): RehearsalViewHandle {
     generation += 1;
     stopPolling();
     const { phase } = state;
-    if ((phase === "recording" || phase === "paused") && sessionId !== null)
+    if ((phase === "recording" || phase === "paused" || phase === "editing") && sessionId !== null)
       void abandonRehearsal(sessionId, { keepalive }).catch(() => {});
     if (phase !== "finishing") void recorder.cancel();
     releaseMic();
@@ -594,6 +675,7 @@ export function initRehearsal(): RehearsalViewHandle {
     noticeError = false;
     uploadText = "";
     captureText = "";
+    editor = null; // an unsent edit is lost with the take, as its audio is
     scriptEl.replaceChildren();
     dispatch({ type: "RESET" });
   }
@@ -634,13 +716,15 @@ export function initRehearsal(): RehearsalViewHandle {
       if (event.repeat) return;
       if (state.phase === "ready") void start();
       else if (state.phase === "recording") pause();
-      else if (state.phase === "paused") resume();
+      else if (state.phase === "paused" || state.phase === "editing") resume();
     } else if (event.key === "ArrowRight") {
       if (state.phase !== "recording") return;
       event.preventDefault();
       if (!event.repeat) next();
     } else if (event.key === "Escape") {
-      onEscape();
+      // Editing with the focus elsewhere (the textarea handles its own Esc): leave the edit.
+      if (state.phase === "editing") closeEditor();
+      else onEscape();
     }
   });
   // A focused button is clicked by Space on keyup; the keydown handler already acted.
@@ -661,14 +745,16 @@ export function initRehearsal(): RehearsalViewHandle {
       else finish();
     }),
   );
+  resumeBtn.addEventListener("click", blurred(resume));
   retryBtn.addEventListener("click", blurred(() => void complete()));
   window.addEventListener("beforeunload", (event) => {
-    if (state.phase !== "recording" && state.phase !== "paused") return;
+    if (state.phase !== "recording" && state.phase !== "paused" && state.phase !== "editing") return;
     event.preventDefault(); // ask before a reload or close throws the take away
     event.returnValue = "";
   });
   window.addEventListener("pagehide", () => {
-    if (state.phase === "recording" || state.phase === "paused") reset(true);
+    if (state.phase === "recording" || state.phase === "paused" || state.phase === "editing")
+      reset(true);
     else releaseMic();
   });
   render();
@@ -677,7 +763,12 @@ export function initRehearsal(): RehearsalViewHandle {
     show(reportId?: number) {
       section.hidden = false;
       if (reportId !== undefined) {
-        if (state.phase === "recording" || state.phase === "paused" || state.phase === "finishing")
+        if (
+          state.phase === "recording" ||
+          state.phase === "paused" ||
+          state.phase === "editing" ||
+          state.phase === "finishing"
+        )
           return; // never interrupt a take
         viewingReport = true;
         releaseMic();
@@ -714,6 +805,9 @@ export function initRehearsal(): RehearsalViewHandle {
       reset();
     },
     isBusy: () =>
-      state.phase === "recording" || state.phase === "paused" || state.phase === "finishing",
+      state.phase === "recording" ||
+      state.phase === "paused" ||
+      state.phase === "editing" ||
+      state.phase === "finishing",
   };
 }

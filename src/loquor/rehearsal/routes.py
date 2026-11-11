@@ -6,12 +6,14 @@ from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from loquor.rehearsal import db
 from loquor.rehearsal.report import build_report, report_json, session_summary
 from loquor.rehearsal.script import script_from_json
 from loquor.rehearsal.service import (
+    InvalidText,
     RehearsalConflict,
     RehearsalNotFound,
     RehearsalService,
@@ -41,15 +43,24 @@ class SegmentMeta(BaseModel):
     client_ended_ms: int | None = Field(default=None, ge=0)
 
 
+class EditBody(BaseModel):
+    slide_n: int = Field(ge=1)
+    part: int = Field(ge=1)
+    elapsed_ms: int = Field(ge=0)
+    text: str
+
+
 def _http(error: Exception) -> HTTPException:
     if isinstance(error, RehearsalConflict):
         return HTTPException(status_code=409, detail=str(error))
+    if isinstance(error, InvalidText):
+        return HTTPException(status_code=422, detail=str(error))
     if isinstance(error, UploadTooLarge):
         return HTTPException(status_code=413, detail=str(error))
     return HTTPException(status_code=404, detail=str(error))  # not found, script unavailable
 
 
-_ERRORS = (RehearsalNotFound, RehearsalConflict, UploadTooLarge, ScriptUnavailable)
+_ERRORS = (InvalidText, RehearsalNotFound, RehearsalConflict, UploadTooLarge, ScriptUnavailable)
 
 
 def build_router(service: RehearsalService) -> APIRouter:
@@ -61,6 +72,28 @@ def build_router(service: RehearsalService) -> APIRouter:
             return asdict(service.load_script(conn))
         except ScriptUnavailable as error:
             raise _http(error) from error
+
+    @router.get("/script/download")
+    def download_script(conn: RehearsalConn) -> PlainTextResponse:
+        try:
+            filename, markdown = service.download(conn)
+        except ScriptUnavailable as error:
+            raise _http(error) from error
+        return PlainTextResponse(
+            markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.post("/sessions/{session_id}/edits", status_code=201)
+    def edit_slide(session_id: int, body: EditBody, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            receipt = service.edit_slide(
+                conn, session_id, body.slide_n, body.part, body.elapsed_ms, body.text
+            )
+        except _ERRORS as error:
+            raise _http(error) from error
+        return asdict(receipt)
 
     @router.post("/sessions", status_code=201)
     def start_session(body: SessionStart, conn: RehearsalConn) -> dict[str, Any]:
@@ -164,6 +197,7 @@ def build_router(service: RehearsalService) -> APIRouter:
             db.list_segments(conn, session_id),
             lambda segment_id: db.get_intervals(conn, segment_id),
             threshold_ms if threshold_ms is not None else session.pause_threshold_ms,
+            db.list_edits(conn, session_id),
         )
         return report_json(report)
 

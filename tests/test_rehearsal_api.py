@@ -266,3 +266,80 @@ def test_reanalyze_route_404_for_another_sessions_segment(tmp_path: Path) -> Non
         wrong = client.post(f"/api/rehearsal/sessions/{other}/segments/{seg_id}/reanalyze")
         missing = client.post(f"/api/rehearsal/sessions/{sid}/segments/999/reanalyze")
     assert wrong.status_code == 404 and missing.status_code == 404
+
+
+def edit(client: TestClient, sid: int, text: str, slide_n: int = 2, part: int = 1) -> Any:
+    return client.post(
+        f"/api/rehearsal/sessions/{sid}/edits",
+        json={"slide_n": slide_n, "part": part, "elapsed_ms": 1000, "text": text},
+    )
+
+
+def test_edit_then_next_session_starts_from_it(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        first = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        resp = edit(client, first, "Texto novo aqui.")
+        assert resp.status_code == 201
+        assert resp.json()["text"] == "Texto novo aqui."
+        assert resp.json()["word_count"] == 3
+        assert {"edit_id", "slide_n"} <= set(resp.json())
+        assert client.get("/api/rehearsal/script").json()["slides"][1]["text"] == "Texto novo aqui."
+        client.post(f"/api/rehearsal/sessions/{first}/finish")
+        second = client.post("/api/rehearsal/sessions", json={}).json()
+        assert second["script"]["slides"][1]["text"] == "Texto novo aqui."
+        report = client.get(f"/api/rehearsal/sessions/{first}/report").json()
+    slide = report["slides"][1]
+    assert slide["text_before"] != slide["text_after"]
+    assert report["slides_edited"] == 1
+
+
+def test_edit_validation(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        assert edit(client, sid, "   ").status_code == 422
+        bad = edit(client, sid, "linha\n## título")
+        assert bad.status_code == 422
+        assert "o texto não pode ter linha começando com '## '" in bad.json()["detail"]
+        assert edit(client, sid, "Começo.").status_code == 409
+        assert edit(client, 999, "Outro.").status_code == 404
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        assert edit(client, sid, "Depois de acabar.").status_code == 409
+
+
+def test_download_is_markdown_that_parses_to_the_current_script(tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from loquor.rehearsal.script import parse_script
+
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        edit(client, sid, "Texto novo aqui.")
+        resp = client.get("/api/rehearsal/script/download")
+        current = client.get("/api/rehearsal/script").json()
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/markdown")
+    assert 'filename="roteiro.md"' in resp.headers["content-disposition"]
+    assert asdict(parse_script(resp.text)) == current
+
+
+def test_download_without_a_script_is_404(tmp_path: Path) -> None:
+    with make_client(tmp_path, script=False) as client:
+        assert client.get("/api/rehearsal/script/download").status_code == 404
+
+
+def test_seed_file_changes_are_ignored_after_the_seed(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        before = client.get("/api/rehearsal/script").json()
+        (tmp_path / "roteiro.md").write_text("# Outro\n\n## 1. Nada (10s)\n\nX.\n", "utf-8")
+        assert client.get("/api/rehearsal/script").json() == before
+
+
+def test_report_of_a_session_without_script_id(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        conn: sqlite3.Connection = client.app.state.rehearsal_db  # type: ignore[attr-defined]
+        conn.execute("UPDATE rehearsal_sessions SET script_id = NULL WHERE id = ?", (sid,))
+        conn.commit()
+        resp = client.get(f"/api/rehearsal/sessions/{sid}/report")
+    assert resp.status_code == 200
+    assert resp.json()["slides_edited"] == 0

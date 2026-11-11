@@ -56,9 +56,9 @@ def build_router(service: RehearsalService) -> APIRouter:
     router = APIRouter(prefix="/api/rehearsal")
 
     @router.get("/script")
-    def get_script() -> dict[str, Any]:
+    def get_script(conn: RehearsalConn) -> dict[str, Any]:
         try:
-            return asdict(service.load_script())
+            return asdict(service.load_script(conn))
         except ScriptUnavailable as error:
             raise _http(error) from error
 

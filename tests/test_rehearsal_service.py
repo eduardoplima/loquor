@@ -14,15 +14,17 @@ from loquor.rehearsal.feedback import (
     FeedbackRequest,
     FeedbackUnavailable,
 )
-from loquor.rehearsal.script import script_from_json
+from loquor.rehearsal.script import Script, parse_script, script_from_json, script_to_json
 from loquor.rehearsal.service import (
     MAX_UPLOAD_BYTES,
+    InvalidText,
     RehearsalConflict,
     RehearsalNotFound,
     RehearsalService,
     ScriptUnavailable,
     SegmentDuplicate,
     UploadTooLarge,
+    session_final_script,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "rehearsal_script.md"
@@ -123,20 +125,190 @@ def test_start_snapshots_the_script_and_defaults(tmp_path: Path) -> None:
     assert s.script_path == str(tmp_path / "roteiro.md")
 
 
-def test_session_keeps_its_own_script_snapshot(tmp_path: Path) -> None:
+def test_another_script_path_is_another_working_copy(tmp_path: Path) -> None:
     svc, conn, _ = make(tmp_path)
     sid = svc.start(conn, 250)
-    path = tmp_path / "roteiro.md"
-    path.write_text(
-        path.read_text(encoding="utf-8").replace(
+    svc.edit_slide(conn, sid, 1, 1, 1_000, "Outro começo.")
+    other = tmp_path / "outro.md"
+    other.write_text(
+        FIXTURE.read_text(encoding="utf-8").replace(
             "---\n\n# Antecipação", '## S5 — Extra · ⏱ 0:10\n"Mais."\n\n---\n\n# Antecipação'
         ),
         encoding="utf-8",
     )
+    svc2, _, _ = make(tmp_path, script_path=other)
+    script = svc2.load_script(conn)
+    assert len(script.slides) == 5
+    assert script.slides[0].text.startswith("Bom dia")
+    assert svc.load_script(conn).slides[0].text == "Outro começo."
+
+
+def test_seed_once_then_the_file_is_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "r.md"
+    path.write_text(FIXTURE.read_text("utf-8"), "utf-8")
+    svc, conn, _ = make(tmp_path, script_path=path)
+    assert svc.load_script(conn).slides[0].title == "Capa"
+    path.write_text("garbage", "utf-8")
+    assert svc.load_script(conn).slides[0].title == "Capa"
+    path.unlink()
+    assert len(svc.load_script(conn).slides) == 4
+    s = rdb.get_session(conn, svc.start(conn, 250))
+    assert s is not None and len(script_from_json(s.script_json).slides) == 4
+
+
+def test_unparseable_seed_is_unavailable_and_not_stored(tmp_path: Path) -> None:
+    path = tmp_path / "r.md"
+    path.write_text("garbage", "utf-8")
+    svc, conn, _ = make(tmp_path, script_path=path)
+    with pytest.raises(ScriptUnavailable):
+        svc.load_script(conn)
+    path.write_text(FIXTURE.read_text("utf-8"), "utf-8")
+    assert len(svc.load_script(conn).slides) == 4
+
+
+def test_missing_seed_file_is_unavailable(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, script_path=tmp_path / "nada.md")
+    with pytest.raises(ScriptUnavailable):
+        svc.load_script(conn)
+
+
+def test_start_stores_the_working_copy_id(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
     s = rdb.get_session(conn, sid)
     assert s is not None
-    assert len(script_from_json(s.script_json).slides) == 4
-    assert len(svc.load_script().slides) == 5
+    script_id, script = svc.working_copy(conn)
+    assert s.script_id == script_id
+    assert script_from_json(s.script_json) == script
+
+
+def test_edit_persists_into_the_next_session(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    r = svc.edit_slide(conn, sid, 2, 1, 61_000, '"Começo agora."')
+    assert (r.text, r.word_count, r.slide_n) == ("Começo agora.", 2, 2)
+    assert svc.load_script(conn).slides[1].text == "Começo agora."
+    assert svc.load_script(conn).slides[1].word_count == 2
+    sid2 = svc.start(conn, 250)
+    s2 = rdb.get_session(conn, sid2)
+    assert s2 is not None
+    assert script_from_json(s2.script_json).slides[1].text == "Começo agora."
+    # The first session's snapshot is untouched: before == original.
+    s1 = rdb.get_session(conn, sid)
+    assert s1 is not None
+    assert script_from_json(s1.script_json).slides[1].text == "Começo."
+    [edit] = rdb.list_edits(conn, sid)
+    assert edit.id == r.edit_id
+    assert (edit.part, edit.elapsed_ms) == (1, 61_000)
+    assert (edit.before_text, edit.after_text) == ("Começo.", "Começo agora.")
+
+
+def test_edit_rules(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    with pytest.raises(RehearsalConflict):
+        svc.edit_slide(conn, sid, 9, 1, 0, "Texto.")
+    with pytest.raises(RehearsalConflict):
+        svc.edit_slide(conn, sid, 0, 1, 0, "Texto.")
+    with pytest.raises(InvalidText, match="vazio"):
+        svc.edit_slide(conn, sid, 2, 1, 0, "  \n ")
+    with pytest.raises(InvalidText, match="vazio"):
+        svc.edit_slide(conn, sid, 2, 1, 0, '""')
+    with pytest.raises(InvalidText, match="## "):
+        svc.edit_slide(conn, sid, 2, 1, 0, "Texto.\n## x")
+    with pytest.raises(InvalidText):
+        svc.edit_slide(conn, sid, 2, 1, 0, "Texto.\n---")
+    with pytest.raises(RehearsalConflict, match="texto igual ao atual"):
+        svc.edit_slide(conn, sid, 2, 1, 0, ' "Começo." ')
+    assert rdb.list_edits(conn, sid) == []
+
+    svc.edit_slide(conn, sid, 2, 1, 1_000, "Primeira.")
+    svc.edit_slide(conn, sid, 2, 2, 2_000, "Segunda.")
+    with pytest.raises(RehearsalConflict, match="texto igual ao atual"):
+        svc.edit_slide(conn, sid, 2, 3, 3_000, "Segunda.")
+    first, second = rdb.list_edits(conn, sid)
+    assert (first.before_text, first.after_text) == ("Começo.", "Primeira.")
+    assert (second.before_text, second.after_text) == ("Primeira.", "Segunda.")
+
+    with pytest.raises(RehearsalNotFound):
+        svc.edit_slide(conn, 999, 2, 1, 0, "Texto.")
+    svc.finish(conn, sid)
+    with pytest.raises(RehearsalConflict, match="não está gravando"):
+        svc.edit_slide(conn, sid, 2, 1, 0, "Depois.")
+
+
+def test_edit_on_a_session_without_a_working_copy_is_a_conflict(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    script = parse_script(FIXTURE.read_text("utf-8"))
+    sid = rdb.create_session(
+        conn, pause_threshold_ms=250, script_json=script_to_json(script), script_path=None
+    )
+    with pytest.raises(RehearsalConflict, match="Sessão sem roteiro vivo."):
+        svc.edit_slide(conn, sid, 2, 1, 0, "Texto.")
+
+
+def test_session_final_script_applies_edits_in_order() -> None:
+    script = parse_script(FIXTURE.read_text("utf-8"))
+
+    def edit(id_: int, slide_n: int, before: str, after: str) -> rdb.SlideEdit:
+        return rdb.SlideEdit(id_, 1, 7, slide_n, 1, 0, before, after, "t")
+
+    session = rdb.RehearsalSession(
+        id=7,
+        started_at="t",
+        finished_at=None,
+        status="recording",
+        language="pt",
+        pause_threshold_ms=250,
+        script_json=script_to_json(script),
+        script_path=None,
+        feedback_status="none",
+        feedback_json=None,
+        feedback_error=None,
+        feedback_model=None,
+        script_id=1,
+    )
+    edits = [
+        edit(1, 2, "Começo.", "Um."),
+        edit(2, 4, "Obrigado pela atenção.", "Fim."),
+        edit(3, 2, "Um.", "Dois três."),
+    ]
+    final: Script = session_final_script(session, edits)
+    assert [s.text for s in final.slides][1] == "Dois três."
+    assert final.slides[1].word_count == 2
+    assert final.slides[3].text == "Fim."
+    assert final.slides[0] == script.slides[0]
+    assert session_final_script(session, []) == script
+
+
+def test_download_renders_current_texts(tmp_path: Path) -> None:
+    path = tmp_path / "r.md"
+    path.write_text(FIXTURE.read_text("utf-8"), "utf-8")
+    svc, conn, _ = make(tmp_path, script_path=path)
+    name, md = svc.download(conn)
+    assert (name, md) == ("r.md", FIXTURE.read_text("utf-8"))
+    sid = svc.start(conn, 250)
+    svc.edit_slide(conn, sid, 3, 1, 5_000, "Novo corpo.\n\nCom dois parágrafos.")
+    path.unlink()
+    name, md = svc.download(conn)
+    assert name == "r.md"
+    assert parse_script(md) == svc.load_script(conn)
+    assert "Novo corpo." in md
+
+
+def test_download_without_script_path_is_unavailable(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, use_default_script=False)
+    with pytest.raises(ScriptUnavailable):
+        svc.download(conn)
+
+
+def test_feedback_request_uses_the_final_text(tmp_path: Path) -> None:
+    svc, conn, fb = make(tmp_path)
+    sid = svc.start(conn, 250)
+    svc.edit_slide(conn, sid, 1, 1, 2_000, "Texto editado na pausa.")
+    submit(svc, conn, sid, 1)
+    svc.finish(conn, sid)
+    assert fb.requests[0].slides[0].script_text == "Texto editado na pausa."
 
 
 def test_start_without_script_path_raises_script_unavailable(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ later on the single analysis worker, finish, and ask for discourse feedback.
 Writes only to the rehearsal database. Silence detection happens at upload (cheap, needs
 the audio); ASR and syllable nuclei are deferred jobs."""
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -32,7 +33,10 @@ from loquor.rehearsal.feedback import (
 from loquor.rehearsal.script import (
     Script,
     ScriptError,
+    apply_texts,
+    normalize_text,
     parse_script,
+    render_script,
     script_from_json,
     script_to_json,
 )
@@ -67,6 +71,30 @@ class ScriptUnavailable(Exception):
     """The script path is unset or the file is missing or unparseable. User-facing."""
 
 
+class InvalidText(Exception):
+    """A slide text typed in the app that the script cannot hold. User-facing."""
+
+
+SAME_TEXT = "texto igual ao atual"
+
+
+@dataclass(frozen=True)
+class EditReceipt:
+    edit_id: int
+    slide_n: int
+    text: str
+    word_count: int
+
+
+def session_final_script(session: db.RehearsalSession, edits: list[db.SlideEdit]) -> Script:
+    """The session's snapshot with its own edits applied in id order: the last one of a
+    slide wins. A later take's edits never reach an older session."""
+    ordered = sorted(edits, key=lambda e: e.id)
+    return apply_texts(
+        script_from_json(session.script_json), {e.slide_n: e.after_text for e in ordered}
+    )
+
+
 @dataclass(frozen=True)
 class SegmentReceipt:
     segment_id: int
@@ -89,30 +117,101 @@ class RehearsalService:
     ) -> None:
         self.db_path = db_path
         self.recordings_dir = recordings_dir
-        self.script_path = script_path
+        # Path identity is the resolved path: a moved or renamed file is a new working copy.
+        self.script_path = script_path.resolve() if script_path is not None else None
         self.get_transcriber = get_transcriber
         self.queue = queue
         self.feedback = feedback
 
-    def load_script(self) -> Script:
+    def _working_script(self, conn: sqlite3.Connection) -> db.WorkingScript:
+        """The stored working copy of the configured script, seeded from the file the first
+        time. Once seeded the file is never opened again."""
         if self.script_path is None:
             raise ScriptUnavailable("Nenhum roteiro configurado (LOQUOR_REHEARSAL_SCRIPT).")
+        source = str(self.script_path)
+        working = db.get_working_script(conn, source)
+        if working is not None:
+            return working
         try:
-            return parse_script(self.script_path.read_text(encoding="utf-8"))
+            markdown = self.script_path.read_text(encoding="utf-8")
+            parse_script(markdown)
         except OSError as error:
             raise ScriptUnavailable(f"Não foi possível ler o roteiro: {error}") from error
         except (ScriptError, UnicodeDecodeError) as error:
             raise ScriptUnavailable(f"Roteiro inválido: {error}") from error
+        # A concurrent request may have seeded it first: theirs is the same file.
+        with contextlib.suppress(sqlite3.IntegrityError):
+            db.create_working_script(conn, source, markdown)
+        working = db.get_working_script(conn, source)
+        assert working is not None
+        return working
+
+    def working_copy(self, conn: sqlite3.Connection) -> tuple[int, Script]:
+        """(working copy id, current script): the seed with the latest edit of each slide,
+        across every session of this working copy."""
+        working = self._working_script(conn)
+        script = apply_texts(parse_script(working.markdown), db.latest_texts(conn, working.id))
+        return working.id, script
+
+    def load_script(self, conn: sqlite3.Connection) -> Script:
+        return self.working_copy(conn)[1]
+
+    def download(self, conn: sqlite3.Connection) -> tuple[str, str]:
+        """(file name, markdown): the seed file with the current text of each edited slide."""
+        working = self._working_script(conn)
+        markdown = render_script(working.markdown, db.latest_texts(conn, working.id))
+        return Path(working.source_path).name, markdown
 
     def start(self, conn: sqlite3.Connection, pause_threshold_ms: int) -> int:
-        script = self.load_script()
+        script_id, script = self.working_copy(conn)
         return db.create_session(
             conn,
             pause_threshold_ms=pause_threshold_ms,
             script_json=script_to_json(script),
             script_path=str(self.script_path),
             language=LANGUAGE,
+            script_id=script_id,
         )
+
+    def edit_slide(
+        self,
+        conn: sqlite3.Connection,
+        session_id: int,
+        slide_n: int,
+        part: int,
+        elapsed_ms: int,
+        text: str,
+    ) -> EditReceipt:
+        """Stores a slide text typed during a pause. It is the session's text for that slide
+        from now on, and the working copy's for every later take."""
+        session = self._session(conn, session_id)
+        if session.status != "recording":
+            raise RehearsalConflict("A sessão não está gravando.")
+        final = session_final_script(session, db.list_edits(conn, session_id))
+        slide = next((s for s in final.slides if s.n == slide_n), None)
+        if slide is None:
+            raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
+        if session.script_id is None:
+            raise RehearsalConflict("Sessão sem roteiro vivo.")
+        try:
+            text = normalize_text(text)
+        except ScriptError as error:
+            raise InvalidText(f"Texto inválido: {error}.") from error
+        if not text:
+            raise InvalidText("O texto não pode ficar vazio.")
+        if text == slide.text:
+            raise RehearsalConflict(SAME_TEXT)
+        edit_id = db.insert_edit(
+            conn,
+            script_id=session.script_id,
+            session_id=session_id,
+            slide_n=slide_n,
+            part=part,
+            elapsed_ms=elapsed_ms,
+            before_text=slide.text,
+            after_text=text,
+        )
+        return EditReceipt(edit_id, slide_n, text, len(text.split()))
 
     def _session(self, conn: sqlite3.Connection, session_id: int) -> db.RehearsalSession:
         session = db.get_session(conn, session_id)
@@ -292,7 +391,8 @@ class RehearsalService:
             model = self.feedback.name
             try:
                 request = build_feedback_request(
-                    script_from_json(session.script_json), db.list_segments(conn, session_id)
+                    session_final_script(session, db.list_edits(conn, session_id)),
+                    db.list_segments(conn, session_id),
                 )
                 result = self.feedback.assess(request)
             except FeedbackUnavailable as error:

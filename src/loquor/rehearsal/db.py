@@ -448,6 +448,15 @@ def insert_edit(
     return cur.lastrowid
 
 
+def any_session_recording(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM rehearsal_sessions WHERE status = 'recording' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
 def list_edits(conn: sqlite3.Connection, session_id: int) -> list[SlideEdit]:
     rows = conn.execute(
         "SELECT * FROM rehearsal_slide_edits WHERE session_id = ? ORDER BY id", (session_id,)

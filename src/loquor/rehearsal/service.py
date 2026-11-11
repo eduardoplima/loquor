@@ -76,6 +76,7 @@ class InvalidText(Exception):
 
 
 SAME_TEXT = "texto igual ao atual"
+TAKE_IN_PROGRESS = "Há um ensaio em andamento."
 
 
 @dataclass(frozen=True)
@@ -199,22 +200,66 @@ class RehearsalService:
             raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
         if session.script_id is None:
             raise RehearsalConflict("Sessão sem roteiro vivo.")
-        try:
-            text = normalize_text(text)
-        except ScriptError as error:
-            raise InvalidText(f"Texto inválido: {error}.") from error
-        if not text:
-            raise InvalidText("O texto não pode ficar vazio.")
-        if text == slide.text:
-            raise RehearsalConflict(SAME_TEXT)
-        edit_id = db.insert_edit(
+        return self._record_edit(
             conn,
             script_id=session.script_id,
             session_id=session_id,
             slide_n=slide_n,
             part=part,
             elapsed_ms=elapsed_ms,
-            before_text=slide.text,
+            current_text=slide.text,
+            text=text,
+        )
+
+    def edit_script_slide(self, conn: sqlite3.Connection, slide_n: int, text: str) -> EditReceipt:
+        """Stores a slide text typed in the review view, with no take running. It belongs
+        to no session: the next take snapshots it, and no report lists it as an edit."""
+        if db.any_session_recording(conn):
+            raise RehearsalConflict(TAKE_IN_PROGRESS)
+        script_id, script = self.working_copy(conn)
+        slide = next((s for s in script.slides if s.n == slide_n), None)
+        if slide is None:
+            raise RehearsalNotFound(f"Slide {slide_n} fora do roteiro.")
+        return self._record_edit(
+            conn,
+            script_id=script_id,
+            session_id=None,
+            slide_n=slide_n,
+            part=0,
+            elapsed_ms=0,
+            current_text=slide.text,
+            text=text,
+        )
+
+    def _record_edit(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        script_id: int,
+        session_id: int | None,
+        slide_n: int,
+        part: int,
+        elapsed_ms: int,
+        current_text: str,
+        text: str,
+    ) -> EditReceipt:
+        """The rules both kinds of edit share: normalise, refuse empty or unchanged text."""
+        try:
+            text = normalize_text(text)
+        except ScriptError as error:
+            raise InvalidText(f"Texto inválido: {error}.") from error
+        if not text:
+            raise InvalidText("O texto não pode ficar vazio.")
+        if text == current_text:
+            raise RehearsalConflict(SAME_TEXT)
+        edit_id = db.insert_edit(
+            conn,
+            script_id=script_id,
+            session_id=session_id,
+            slide_n=slide_n,
+            part=part,
+            elapsed_ms=elapsed_ms,
+            before_text=current_text,
             after_text=text,
         )
         return EditReceipt(edit_id, slide_n, text, len(text.split()))

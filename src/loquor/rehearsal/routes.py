@@ -51,6 +51,10 @@ class EditBody(BaseModel):
     text: str
 
 
+class SlideText(BaseModel):
+    text: str
+
+
 def _http(error: Exception) -> HTTPException:
     if isinstance(error, RehearsalConflict):
         return HTTPException(status_code=409, detail=str(error))
@@ -100,6 +104,14 @@ def build_router(service: RehearsalService) -> APIRouter:
             receipt = service.edit_slide(
                 conn, session_id, body.slide_n, body.part, body.elapsed_ms, body.text
             )
+        except _ERRORS as error:
+            raise _http(error) from error
+        return asdict(receipt)
+
+    @router.put("/script/slides/{slide_n}")
+    def edit_script_slide(slide_n: int, body: SlideText, conn: RehearsalConn) -> dict[str, Any]:
+        try:
+            receipt = service.edit_script_slide(conn, slide_n, body.text)
         except _ERRORS as error:
             raise _http(error) from error
         return asdict(receipt)

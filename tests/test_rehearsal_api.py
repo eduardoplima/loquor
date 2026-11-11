@@ -366,3 +366,42 @@ def test_report_of_a_session_without_script_id(tmp_path: Path) -> None:
         resp = client.get(f"/api/rehearsal/sessions/{sid}/report")
     assert resp.status_code == 200
     assert resp.json()["slides_edited"] == 0
+
+
+def put_slide(client: TestClient, slide_n: int, text: str) -> Any:
+    return client.put(f"/api/rehearsal/script/slides/{slide_n}", json={"text": text})
+
+
+def test_put_script_slide_edits_the_living_script(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        resp = put_slide(client, 2, "Texto novo aqui.")
+        assert resp.status_code == 200
+        assert resp.json()["text"] == "Texto novo aqui."
+        assert resp.json()["word_count"] == 3
+        assert resp.json()["slide_n"] == 2
+        assert "edit_id" in resp.json()
+        assert client.get("/api/rehearsal/script").json()["slides"][1]["text"] == "Texto novo aqui."
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+    assert report["slides_edited"] == 0
+    assert report["slides"][1]["text_before"] == "Texto novo aqui."
+
+
+def test_put_script_slide_errors(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        assert put_slide(client, 2, "   ").status_code == 422
+        bad = put_slide(client, 2, "linha\n## título")
+        assert bad.status_code == 422
+        assert "o texto não pode ter linha começando com '## '" in bad.json()["detail"]
+        same = put_slide(client, 2, "Começo.")
+        assert same.status_code == 409
+        assert same.json()["detail"] == "texto igual ao atual"
+        assert put_slide(client, 99, "Outro.").status_code == 404
+        sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]
+        busy = put_slide(client, 2, "Durante.")
+        assert busy.status_code == 409
+        assert busy.json()["detail"] == "Há um ensaio em andamento."
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        assert put_slide(client, 2, "Depois.").status_code == 200
+    with make_client(tmp_path / "noscript", script=False) as client:
+        assert put_slide(client, 2, "Texto.").status_code == 404

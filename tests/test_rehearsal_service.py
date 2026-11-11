@@ -17,6 +17,7 @@ from loquor.rehearsal.feedback import (
 from loquor.rehearsal.script import Script, parse_script, script_from_json, script_to_json
 from loquor.rehearsal.service import (
     MAX_UPLOAD_BYTES,
+    TAKE_IN_PROGRESS,
     InvalidText,
     RehearsalConflict,
     RehearsalNotFound,
@@ -609,3 +610,61 @@ def test_an_edit_of_a_slide_the_seed_lacks_is_unavailable_not_a_crash(tmp_path: 
             call(conn)
     with pytest.raises(ScriptUnavailable, match="Roteiro vivo inconsistente"):
         svc.start(conn, 250)
+
+
+def test_edit_script_slide_outside_a_take(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    r = svc.edit_script_slide(conn, 2, ' "Começo de novo." ')
+    assert (r.slide_n, r.text, r.word_count) == (2, "Começo de novo.", 3)
+    assert svc.load_script(conn).slides[1].text == "Começo de novo."
+    script_id, _ = svc.working_copy(conn)
+    [row] = conn.execute("SELECT * FROM rehearsal_slide_edits").fetchall()
+    assert (row["session_id"], row["part"], row["elapsed_ms"]) == (None, 0, 0)
+    assert (row["before_text"], row["after_text"]) == ("Começo.", "Começo de novo.")
+    assert row["script_id"] == script_id
+    # The next take snapshots the new text and its own report has no edits.
+    sid = svc.start(conn, 250)
+    s = rdb.get_session(conn, sid)
+    assert s is not None
+    assert script_from_json(s.script_json).slides[1].text == "Começo de novo."
+    assert rdb.list_edits(conn, sid) == []
+    svc.abandon(conn, sid)
+    # A second review edit builds on the first.
+    r2 = svc.edit_script_slide(conn, 2, "Terceira versão.")
+    assert r2.edit_id > r.edit_id
+    rows = conn.execute("SELECT before_text FROM rehearsal_slide_edits ORDER BY id").fetchall()
+    assert [x["before_text"] for x in rows] == ["Começo.", "Começo de novo."]
+
+
+def test_edit_script_slide_rules(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    with pytest.raises(RehearsalNotFound):
+        svc.edit_script_slide(conn, 9, "Texto.")
+    with pytest.raises(RehearsalNotFound):
+        svc.edit_script_slide(conn, 0, "Texto.")
+    with pytest.raises(InvalidText, match="vazio"):
+        svc.edit_script_slide(conn, 2, '""')
+    with pytest.raises(InvalidText, match="## "):
+        svc.edit_script_slide(conn, 2, "Texto.\n## x")
+    with pytest.raises(RehearsalConflict, match="texto igual ao atual"):
+        svc.edit_script_slide(conn, 2, "Começo.")
+    assert conn.execute("SELECT COUNT(*) FROM rehearsal_slide_edits").fetchone()[0] == 0
+
+
+def test_edit_script_slide_refused_while_a_take_records(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path)
+    sid = svc.start(conn, 250)
+    with pytest.raises(RehearsalConflict, match=TAKE_IN_PROGRESS):
+        svc.edit_script_slide(conn, 2, "Durante.")
+    svc.finish(conn, sid)
+    svc.edit_script_slide(conn, 2, "Depois.")
+    sid2 = svc.start(conn, 250)
+    svc.abandon(conn, sid2)
+    svc.edit_script_slide(conn, 2, "Depois do abandono.")
+    assert svc.load_script(conn).slides[1].text == "Depois do abandono."
+
+
+def test_edit_script_slide_without_a_script_is_unavailable(tmp_path: Path) -> None:
+    svc, conn, _ = make(tmp_path, use_default_script=False)
+    with pytest.raises(ScriptUnavailable):
+        svc.edit_script_slide(conn, 2, "Texto.")

@@ -408,6 +408,59 @@ test("pausing the same slide twice edits the latest text with part 2", async ({ 
   for (const e of seen.edits) expect(e.elapsed_ms).toBeGreaterThanOrEqual(0);
 });
 
+test("a whitespace-only change is not an edit and never fails the take", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  const status = page.locator("#rehearsal-status");
+  let failed = false;
+  const watch = setInterval(() => {
+    void status.textContent().then((t) => {
+      if (t?.includes("falhou")) failed = true;
+    }, () => undefined);
+  }, 50);
+  try {
+    await page.keyboard.press("Space");
+    await phase(page).toHaveAttribute("data-phase", "recording");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#rehearsal-script h2")).toHaveText("S2 — Método");
+    await page.keyboard.press("Space");
+    await phase(page).toHaveAttribute("data-phase", "editing");
+    await expect(editor(page)).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter"); // a trailing newline: the server would store the same text
+    await expect(editor(page)).toHaveValue("Usei um método simples.\n");
+    await page.keyboard.press("Escape");
+    await phase(page).toHaveAttribute("data-phase", "paused");
+    await page.keyboard.press("Space");
+    await phase(page).toHaveAttribute("data-phase", "recording");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(page).toHaveURL(/#rehearsal-report=9$/);
+    await expect(page.locator("#rehearsal-report .texts-grid")).toHaveCount(3);
+  } finally {
+    clearInterval(watch);
+  }
+  expect(failed).toBe(false);
+  expect(seen.edits).toEqual([]);
+  expect(seen.calls).not.toContain("POST /api/rehearsal/sessions/9/edits");
+});
+
+test("a held Space that paused types nothing into the editor", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await page.keyboard.press("Space");
+  await phase(page).toHaveAttribute("data-phase", "recording");
+  await page.keyboard.down("Space"); // pauses, the editor opens focused
+  await phase(page).toHaveAttribute("data-phase", "editing");
+  await expect(editor(page)).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.down("Space"); // auto-repeat: `repeat` is true
+  await page.keyboard.up("Space");
+  await page.keyboard.press("Escape");
+  await phase(page).toHaveAttribute("data-phase", "paused");
+  await expect(editor(page)).toHaveValue("Bom dia a todos.\n\nVou começar agora.");
+  expect(seen.edits).toEqual([]);
+});
+
 test("Esc inside the textarea never counts toward finishing", async ({ page }) => {
   const seen = await mock(page);
   await openReady(page);

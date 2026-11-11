@@ -251,6 +251,15 @@ export function blockBreakingLine(text: string): boolean {
   return text.split(/\r\n|\r|\n/).some((line) => line.startsWith("## ") || line.trim() === "---");
 }
 
+/** The server's body rules (`script.normalize_text`), so an edit is compared and queued as the
+ * server will store it: trim, drop one edge `"` on each side, collapse 3+ newlines to 2, trim. */
+export function normalizeScriptText(text: string): string {
+  let body = text.trim();
+  if (body.startsWith('"')) body = body.slice(1);
+  if (body.endsWith('"')) body = body.slice(0, -1);
+  return body.trim().replace(/\n{3,}/g, "\n\n");
+}
+
 /** Saves a typed change to a slide's script, made while paused at this part. A refused text
  * (422) or an unchanged one (409) is a `RehearsalError` that a retry would not fix. */
 export async function saveEdit(

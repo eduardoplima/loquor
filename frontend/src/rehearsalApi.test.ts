@@ -7,6 +7,7 @@ import {
   isAlreadyFinished,
   isDuplicateSegment,
   isRetryableUpload,
+  normalizeScriptText,
   reanalyzeSegment,
   saveEdit,
   uploadSegment,
@@ -156,5 +157,21 @@ describe("blockBreakingLine", () => {
   it("is not '## ' or dashes inside a line", () => {
     expect(blockBreakingLine("a ## b")).toBe(false);
     expect(blockBreakingLine("a--b")).toBe(false);
+  });
+});
+
+describe("normalizeScriptText", () => {
+  it("applies the server's body rules", () => {
+    expect(normalizeScriptText('  "Olá.\n\n\n\nTchau."\n')).toBe("Olá.\n\nTchau.");
+  });
+
+  it("drops a trailing newline", () => {
+    expect(normalizeScriptText("Usei um método simples.\n")).toBe("Usei um método simples.");
+  });
+
+  it("leaves a normalised text unchanged", () => {
+    expect(normalizeScriptText("Bom dia a todos.\n\nVou começar agora.")).toBe(
+      "Bom dia a todos.\n\nVou começar agora.",
+    );
   });
 });

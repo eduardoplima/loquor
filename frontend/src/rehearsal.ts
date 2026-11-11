@@ -15,6 +15,7 @@ import {
   getScript,
   isRetryableUpload,
   listRehearsals,
+  normalizeScriptText,
   reanalyzeSegment,
   retryFeedback,
   saveEdit,
@@ -505,6 +506,10 @@ export function initRehearsal(): RehearsalViewHandle {
     textarea.spellcheck = false;
     textarea.value = slide.text;
     textarea.addEventListener("keydown", (event) => {
+      if (event.repeat && (event.key === " " || event.code === "Space")) {
+        event.preventDefault(); // a Space held down to pause must not type spaces
+        return;
+      }
       if (event.key !== "Escape") return; // everything else is typing
       event.stopPropagation(); // not an Esc towards finishing the take
       event.preventDefault();
@@ -534,14 +539,14 @@ export function initRehearsal(): RehearsalViewHandle {
     if (!textarea || !script) return "closed";
     if (state.phase !== "paused" && state.phase !== "editing") return "closed";
     const slide = script.slides[state.slide - 1];
-    const text = textarea.value;
-    if (blockBreakingLine(text)) {
+    if (blockBreakingLine(textarea.value)) { // the raw text, as the server checks it
       textarea.focus(); // back to `editing` through the focus listener, if it had left
       if (phaseNow() === "paused") dispatch({ type: "EDIT" });
       say(BLOCK_BREAKING_LINE, true);
       return "refused";
     }
-    const blank = text.trim() === "";
+    const text = normalizeScriptText(textarea.value); // as the server will store it
+    const blank = text === "";
     if (blank) textarea.value = slide.text;
     else if (text !== slide.text && queue) {
       queue.push({
@@ -551,7 +556,7 @@ export function initRehearsal(): RehearsalViewHandle {
         elapsedMs: Math.round(elapsedMs), // the clock is stopped while paused
         text,
       });
-      slide.text = text; // local copy; the server normalises its own
+      slide.text = text; // already normalised, as the server stores it
     }
     textarea.blur();
     escArmedAt = null; // the Esc that left the edit is not the first of two to finish

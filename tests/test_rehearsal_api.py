@@ -189,6 +189,17 @@ def test_deck_is_served_when_configured(tmp_path: Path) -> None:
     assert r.status_code == 200 and "deck" in r.text
 
 
+def test_deck_is_always_revalidated(tmp_path: Path) -> None:
+    """The owner edits the deck between takes; without this the browser kept showing the
+    old deck (heuristic freshness from Last-Modified) until a hard reload."""
+    with make_client(tmp_path, deck=True) as client:
+        r = client.get("/rehearsal-deck/index.html")
+        etag = r.headers["etag"]
+        again = client.get("/rehearsal-deck/index.html", headers={"If-None-Match": etag})
+    assert r.headers["cache-control"] == "no-cache"
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
 def test_sessions_list_has_totals(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
         sid = client.post("/api/rehearsal/sessions", json={}).json()["id"]

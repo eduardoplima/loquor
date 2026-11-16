@@ -9,6 +9,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator, model_validator
+from starlette.types import Scope
 
 from loquor import db
 from loquor.analysis_queue import AnalysisQueue, ThreadAnalysisQueue
@@ -50,6 +51,20 @@ from loquor.rehearsal.feedback import FeedbackProvider, NoFeedback
 from loquor.rehearsal.routes import build_router as build_rehearsal_router
 from loquor.rehearsal.service import RehearsalService
 from loquor.web import Conn
+
+
+class _RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must revalidate on every load (`Cache-Control: no-cache`).
+
+    The deck and the built frontend change while the app runs; without this header browsers
+    keep a heuristically fresh copy (from Last-Modified) and show the old deck or the old
+    bundle until a hard reload. Conditional requests still get a cheap 304."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
 
 DEFAULT_PAUSE_THRESHOLD_MS = 250
 
@@ -703,11 +718,13 @@ def create_app(
     if rehearsal_deck is not None:
         app.mount(
             "/rehearsal-deck",
-            StaticFiles(directory=str(rehearsal_deck), html=True),
+            _RevalidatedStaticFiles(directory=str(rehearsal_deck), html=True),
             name="rehearsal-deck",
         )
 
     if FRONTEND_DIST.is_dir():
-        app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+        app.mount(
+            "/", _RevalidatedStaticFiles(directory=FRONTEND_DIST, html=True), name="frontend"
+        )
 
     return app

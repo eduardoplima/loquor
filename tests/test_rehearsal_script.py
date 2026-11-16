@@ -107,8 +107,8 @@ def test_json_round_trip() -> None:
 @pytest.mark.skipif(not OWNER_SCRIPT.exists(), reason="owner script not present")
 def test_owner_script_shape_if_present() -> None:
     s = parse_script(OWNER_SCRIPT.read_text(encoding="utf-8"))
-    assert len(s.slides) == 35
-    assert s.total_target_s == 2035
+    assert len(s.slides) == 36  # S19 (encoders) added on 2026-11-15
+    assert s.total_target_s == 2095
     assert len(s.checkpoints) == 7
 
 

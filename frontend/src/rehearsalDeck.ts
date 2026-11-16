@@ -1,5 +1,9 @@
-/** The reveal.js deck served from `LOQUOR_REHEARSAL_DECK`, shared by the take and the review. */
-export const DECK_URL = "/rehearsal-deck/index.html?hash=false";
+/**
+ * The reveal.js deck served from `LOQUOR_REHEARSAL_DECK`, shared by the take and the review.
+ * `scrollActivationWidth=0` keeps reveal 5.2 out of its scroll view, which it enters on its own
+ * below 435px; there `slide()` only scrolls and the thumbnails drifted one slide off from S19.
+ */
+export const DECK_URL = "/rehearsal-deck/index.html?hash=false&scrollActivationWidth=0";
 
 /** Whether the server has a deck configured; any error counts as no. */
 export async function deckAvailable(): Promise<boolean> {

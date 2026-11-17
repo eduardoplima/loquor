@@ -243,8 +243,11 @@ test("leaving while recording asks first, and staying keeps the take", async ({ 
   await expect(page.locator("#library")).toBeVisible();
 });
 
-test("the rehearsal hash is reserved with a placeholder", async ({ page }) => {
+test("the rehearsal hash opens the script's timed rehearsal", async ({ page }) => {
   await mock(page);
   await page.goto("/#jurix-rehearsal=talk");
-  await expect(page.locator("#jurix-body")).toContainText("coming in J3");
+  await expect(page.locator("#jurix-body .jurix-listhead h2")).toHaveText("Timed rehearsal — Talk");
+  await expect(page.locator("#jurix-body")).not.toContainText("coming in J3");
+  // This file mocks no rehearsal route: the unmocked 404 is shown in place of the view.
+  await expect(page.locator(".jurix-rehearsal-unavailable")).toContainText("no timed rehearsal");
 });

@@ -1,9 +1,15 @@
 /** The JURIX tab: terms, number phrases and script sentences, each heard (model voice),
- * recorded and scored per word and per phoneme. JURIX scores are their own axis: nothing
- * here feeds, or is read from, any other mode's trends. All copy is English. */
+ * recorded and scored per word and per phoneme; and a timed English run-through per script
+ * (the rehearsal view, one instance per slug, against `/api/jurix/rehearsal/<slug>`). JURIX
+ * scores and runs are their own axis: nothing here feeds, or is read from, any other mode's
+ * trends or the defence rehearsal's sessions. All copy is English. */
 
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
+import { initRehearsal, rehearsalMarkup, type RehearsalViewHandle } from "./rehearsal";
+import { RehearsalError } from "./rehearsalApi";
+import { jurixRehearsalContext } from "./rehearsalContext";
+import { formatClock } from "./rehearsalReport";
 import { renderPronunciation } from "./speaking";
 import { escapeHtml } from "./ui";
 import { playAudio, stopPlayback } from "./wordPlayback";
@@ -29,6 +35,8 @@ import {
   listHash,
   nextWeakest,
   progress,
+  rehearsalUnavailableMessage,
+  scriptTargetSeconds,
   specOf,
   type JurixTarget,
   type ListSpec,
@@ -86,8 +94,13 @@ export function initJurix(): JurixViewHandle {
   let selected: JurixItem | null = null;
   let pendingItemId: string | null = null;
   let modelUrlObject: string | null = null;
+  /** One timed-rehearsal view per script, made on first visit and kept (its take survives a
+   * visit to its own report or script review). At most one is on screen and holds the mic. */
+  const rehearsals = new Map<string, { root: HTMLElement; view: RehearsalViewHandle }>();
+  let activeRehearsal: { root: HTMLElement; view: RehearsalViewHandle } | null = null;
 
-  const busy = () => phase === "recording" || phase === "processing";
+  const drillBusy = () => phase === "recording" || phase === "processing";
+  const busy = () => drillBusy() || (activeRehearsal?.view.isBusy() ?? false);
 
   function say(text: string, warn = false): void {
     statusEl.textContent = text;
@@ -133,7 +146,7 @@ export function initJurix(): JurixViewHandle {
   }
 
   async function reloadContent(): Promise<void> {
-    if (busy()) return;
+    if (drillBusy()) return;
     const run = ++generation;
     say("Reloading content…");
     try {
@@ -171,7 +184,17 @@ export function initJurix(): JurixViewHandle {
         ),
       );
     }
-    body.innerHTML = `<div class="jurix-lists">${rows.join("") || "<p>No drills yet.</p>"}</div>
+    const timed = content!.scripts.filter((s) => s.rehearsal);
+    const timedRows = timed.map((s) => {
+      const total = scriptTargetSeconds(s.blocks);
+      const length = `${s.blocks.length} block${s.blocks.length === 1 ? "" : "s"}${total === null ? "" : ` · ⏱ ${formatClock(total)}`}`;
+      return `<a class="jurix-list jurix-rehearsal-link" href="#jurix-rehearsal=${encodeURIComponent(s.slug)}"><strong>${escapeHtml(s.title || SOURCE_FALLBACK_TITLE[s.slug] || s.slug)}</strong><span>${length}</span></a>`;
+    });
+    const timedHtml = timedRows.length
+      ? `<section class="jurix-rehearsals" aria-labelledby="jurix-rehearsals-title"><h2 id="jurix-rehearsals-title">Timed rehearsal</h2>
+        <div class="jurix-lists">${timedRows.join("")}</div></section>`
+      : "";
+    body.innerHTML = `<div class="jurix-lists">${rows.join("") || "<p>No drills yet.</p>"}</div>${timedHtml}
       <section class="jurix-weak" aria-labelledby="jurix-weak-title"><h2 id="jurix-weak-title">Weak words</h2>
         <p class="muted">Lowest recent scores, function words left out, seen at least twice.</p>
         <div id="jurix-weak-words" class="jurix-weak-words">Loading…</div></section>`;
@@ -307,7 +330,7 @@ export function initJurix(): JurixViewHandle {
   }
 
   function select(item: JurixItem): void {
-    if (busy()) return;
+    if (drillBusy()) return;
     stopPlayback();
     selected = item;
     el("jurix-result").replaceChildren();
@@ -522,10 +545,63 @@ export function initJurix(): JurixViewHandle {
     else renderOverview();
   }
 
-  function renderRehearsalPlaceholder(slug: string): void {
+  // --- timed rehearsal ---------------------------------------------------------------------
+
+  function rehearsalHead(slug: string): string {
+    const title = content?.scripts.find((s) => s.slug === slug)?.title || SOURCE_FALLBACK_TITLE[slug] || slug;
+    return `<div class="jurix-listhead"><a href="#jurix">← JURIX</a><h2>Timed rehearsal — ${escapeHtml(title)}</h2></div>`;
+  }
+
+  /** The script's rehearsal view, made on first use. Its root is a `.rehearsal` element of
+   * its own, filled with the view's markup; nothing in it has an id. */
+  function rehearsalFor(slug: string): { root: HTMLElement; view: RehearsalViewHandle } {
+    const existing = rehearsals.get(slug);
+    if (existing) return existing;
+    const context = jurixRehearsalContext(slug);
+    const root = document.createElement("div");
+    root.className = "rehearsal jurix-rehearsal";
+    root.lang = "en";
+    root.hidden = true;
+    root.innerHTML = rehearsalMarkup(context);
+    const instance = {
+      root,
+      view: initRehearsal({
+        root,
+        context,
+        deck: false,
+        onUnavailable: (error) => {
+          const text =
+            error instanceof RehearsalError ? rehearsalUnavailableMessage(error.status, error.message) : null;
+          if (text === null || activeRehearsal !== instance) return false;
+          // In place of the view; the next visit to this script's hash tries again.
+          const box = document.createElement("p");
+          box.className = "jurix-note-box jurix-rehearsal-unavailable";
+          box.textContent = text;
+          root.replaceWith(box);
+          return true;
+        },
+      }),
+    };
+    rehearsals.set(slug, instance);
+    return instance;
+  }
+
+  function showRehearsal(slug: string, at: JurixTarget & { view: "rehearsal" }): void {
     el("jurix-progress").textContent = "";
-    body.innerHTML = `<div class="jurix-listhead"><a href="#jurix">← JURIX</a><h2>Timed rehearsal — ${escapeHtml(SOURCE_FALLBACK_TITLE[slug] ?? slug)}</h2></div>
-      <p class="jurix-note-box">The timed English rehearsal is coming in J3.</p>`;
+    const instance = rehearsalFor(slug);
+    if (activeRehearsal && activeRehearsal !== instance) activeRehearsal.view.hide();
+    activeRehearsal = instance;
+    if (instance.root.parentElement !== body) {
+      body.innerHTML = rehearsalHead(slug);
+      body.append(instance.root);
+    }
+    instance.view.show(at.target);
+  }
+
+  /** Hides the script's rehearsal on screen, if any: a take in progress is abandoned. */
+  function leaveRehearsal(): void {
+    activeRehearsal?.view.hide();
+    activeRehearsal = null;
   }
 
   async function load(next: JurixTarget): Promise<void> {
@@ -536,9 +612,10 @@ export function initJurix(): JurixViewHandle {
     cancelRecording();
     if (next.view === "rehearsal") {
       say("");
-      renderRehearsalPlaceholder(next.slug);
+      showRehearsal(next.slug, next);
       return;
     }
+    leaveRehearsal();
     body.replaceChildren();
     say("Loading…");
     try {
@@ -553,7 +630,7 @@ export function initJurix(): JurixViewHandle {
   }
 
   window.addEventListener("beforeunload", (event) => {
-    if (!busy()) return;
+    if (!drillBusy()) return; // a rehearsal view asks for itself
     event.preventDefault();
     event.returnValue = "";
   });
@@ -573,6 +650,7 @@ export function initJurix(): JurixViewHandle {
       stopPlayback();
       releaseModelAudio();
       cancelRecording();
+      leaveRehearsal();
     },
     isBusy: busy,
   };

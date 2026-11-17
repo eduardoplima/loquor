@@ -28,6 +28,8 @@ export interface JurixScript {
   slug: string;
   title: string;
   blocks: { n: number; title: string; target_s: number | null }[];
+  /** Whether the script has a timed run-through at `/api/jurix/rehearsal/<slug>`. */
+  rehearsal?: boolean;
 }
 
 export interface LintError {

@@ -1942,3 +1942,12 @@ body[data-game-phase="narrating"] .game-speaker::before {
   border: 1px dashed var(--line);
   border-radius: 12px;
 }
+/* A script's timed rehearsal inside the tab: the rehearsal's own styles, the tab's width. */
+.jurix .rehearsal {
+  margin: 16px 0 0;
+  padding: 0;
+  max-width: none;
+}
+.jurix-rehearsals {
+  margin-top: 28px;
+}

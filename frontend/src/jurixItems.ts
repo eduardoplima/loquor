@@ -2,6 +2,8 @@
  * No DOM. */
 
 import type { ItemKind, JurixItem, WeakWord } from "./jurixApi";
+import { JURIX_REHEARSAL_PREFIX } from "./rehearsalContext";
+import { parseRehearsalHash, type RehearsalTarget } from "./rehearsalHash";
 
 export interface Group {
   key: string;
@@ -130,16 +132,43 @@ export const KIND_LABEL: Record<ItemKind, string> = {
 export type JurixTarget =
   | { view: "overview" }
   | { view: "list"; spec: ListSpec }
-  | { view: "rehearsal"; slug: string };
+  /** A script's timed run-through: the take (no target), a report, or the script review. */
+  | { view: "rehearsal"; slug: string; target?: RehearsalTarget };
 
-/** The JURIX view a location hash names, or null when it is not a JURIX hash. */
+/** The JURIX view a location hash names, or null when it is not a JURIX hash. The timed
+ * rehearsal's hashes are `#jurix-rehearsal=<slug>`, `#jurix-rehearsal-script=<slug>` and
+ * `#jurix-rehearsal-report=<slug>:<session id>` (`rehearsalHashes`). */
 export function parseJurixHash(hash: string): JurixTarget | null {
   if (hash === "#jurix") return { view: "overview" };
   if (hash === "#jurix-terms") return { view: "list", spec: { kind: "term" } };
   if (hash === "#jurix-numbers") return { view: "list", spec: { kind: "number" } };
   const sentences = hash.match(/^#jurix-sentences=([\w.+-]+)$/);
   if (sentences) return { view: "list", spec: { kind: "sentence", source: sentences[1] } };
-  const rehearsal = hash.match(/^#jurix-rehearsal=([\w.+-]+)$/);
-  if (rehearsal) return { view: "rehearsal", slug: rehearsal[1] };
-  return null;
+  const rehearsal = parseRehearsalHash(hash, JURIX_REHEARSAL_PREFIX, true);
+  if (rehearsal?.key === undefined) return null;
+  return rehearsal.target === undefined
+    ? { view: "rehearsal", slug: rehearsal.key }
+    : { view: "rehearsal", slug: rehearsal.key, target: rehearsal.target };
+}
+
+/** Why a script's timed rehearsal cannot be used, from its routes' refusal, in place of the
+ * view: 404 (JURIX unconfigured, or no run-through for this slug) or 409 (content lint
+ * errors). Null for any other failure, which the rehearsal's own status line reports. */
+export function rehearsalUnavailableMessage(status: number, detail: string): string | null {
+  if (status === 409)
+    return "The timed rehearsal needs lint-clean content. Fix the errors listed on the JURIX overview, reload the content, then come back.";
+  if (status !== 404) return null;
+  if (detail.includes("LOQUOR_JURIX_DIR"))
+    return "JURIX content is not configured. Set LOQUOR_JURIX_DIR to the directory with the scripts, then restart Loquor.";
+  return `There is no timed rehearsal for this script (${detail}).`;
+}
+
+/** A script's run-through length: the sum of its blocks' targets, null if any is missing. */
+export function scriptTargetSeconds(blocks: readonly { target_s: number | null }[]): number | null {
+  let total = 0;
+  for (const b of blocks) {
+    if (b.target_s === null) return null;
+    total += b.target_s;
+  }
+  return total;
 }

@@ -6,6 +6,7 @@ import math
 import struct
 import subprocess
 import wave
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,11 @@ class FakeAnnotator:
 
 
 class FakePronunciationAssessor:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Path, str]] = []
+
     def assess(self, wav_path: Path, transcript: str) -> AssessmentResult:
+        self.calls.append((wav_path, transcript))
         return AssessmentResult(
             transcript=transcript,
             model_version="test-model",
@@ -64,6 +69,20 @@ class FakePronunciationAssessor:
                 for i, word in enumerate(assessment_words(transcript, "en"))
             ],
         )
+
+
+class FakeLexiconAssessor(FakePronunciationAssessor):
+    """Like `LocalPronunciationAssessor`: can take a lexicon for one call, and records it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lexicon_calls: list[tuple[str, Mapping[str, list[list[str]]]]] = []
+
+    def assess_with_lexicon(
+        self, wav_path: Path, transcript: str, extra: Mapping[str, list[list[str]]]
+    ) -> AssessmentResult:
+        self.lexicon_calls.append((transcript, extra))
+        return super().assess(wav_path, transcript)
 
 
 class FakeGameMaster:

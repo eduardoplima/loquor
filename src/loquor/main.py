@@ -14,6 +14,8 @@ LOQUOR_REHEARSAL_DECK      directory of the reveal.js deck, served at /rehearsal
 LOQUOR_REHEARSAL_FEEDBACK  'claude' (default) asks Claude Code for discourse feedback, which
                            sends the script and transcript text to Anthropic; '' disables it
 LOQUOR_REHEARSAL_MODEL     model for that feedback (default 'opus')
+LOQUOR_JURIX_DIR           directory of the JURIX drill content (see loquor.jurix.content);
+                           unset leaves the JURIX tab without content
 """
 
 import os
@@ -41,4 +43,5 @@ app = create_app(
     rehearsal_script=_path_from_env("LOQUOR_REHEARSAL_SCRIPT"),
     rehearsal_deck=_path_from_env("LOQUOR_REHEARSAL_DECK"),
     rehearsal_feedback=feedback_from_env(os.environ),
+    jurix_dir=_path_from_env("LOQUOR_JURIX_DIR"),
 )

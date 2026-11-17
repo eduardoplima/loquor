@@ -21,6 +21,9 @@ from loquor.game.scenarios import seed_scenarios
 from loquor.game.service import GameService
 from loquor.game.tts import EspeakSynthesizer, SpeechSynthesizer
 from loquor.ingest import ingest_recording
+from loquor.jurix import db as jurix_db
+from loquor.jurix.routes import build_router as build_jurix_router
+from loquor.jurix.service import JurixService
 from loquor.metrics.acoustic import (
     acoustic_articulation_rate,
     pause_stats,
@@ -184,6 +187,7 @@ def create_app(
     rehearsal_script: Path | None = None,
     rehearsal_deck: Path | None = None,
     rehearsal_feedback: FeedbackProvider | None = None,
+    jurix_dir: Path | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -203,12 +207,14 @@ def create_app(
         queue.shutdown()  # let queued analysis finish before the database goes away
         app.state.db.close()
         app.state.rehearsal_db.close()
+        app.state.jurix_db.close()
 
     app = FastAPI(title="loquor", lifespan=lifespan)
     app.state.db = db.connect(data_dir / "loquor.db")
     app.state.recordings_dir = recordings_dir
     app.state.analysis_queue = queue
     app.state.rehearsal_db = rehearsal_db.connect(data_dir / "rehearsal.db")
+    app.state.jurix_db = jurix_db.connect(data_dir / "jurix.db")
     seed_scenarios(app.state.db)
 
     def get_transcriber() -> Transcriber:
@@ -282,6 +288,15 @@ def create_app(
     )
     rehearsal.requeue_unfinished(app.state.rehearsal_db)
     app.include_router(build_rehearsal_router(rehearsal))
+
+    app.include_router(
+        build_jurix_router(
+            JurixService(jurix_dir),
+            data_dir,
+            get_assessor=lambda: get_pronunciation_assessor("en"),
+            get_tts=get_synthesizer,
+        )
+    )
 
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:

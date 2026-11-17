@@ -134,8 +134,17 @@ export function renderPronunciation(
   container: HTMLElement,
   result: import("./api").PronunciationResult,
   recordingId: number,
+  options: {
+    /** Where a word's clip of the learner's voice is served; defaults to the recording's. */
+    clipUrl?: (id: number, startMs: number, endMs: number) => string;
+    /** The language of the copy around the scores; defaults to the page's. */
+    language?: "en" | "fr";
+  } = {},
 ): void {
-  const french = uiLanguage() === "fr";
+  const french = (options.language ?? uiLanguage()) === "fr";
+  const clipUrl =
+    options.clipUrl ??
+    ((id, start, end) => `/api/recordings/${id}/audio/clip?start_ms=${start}&end_ms=${end}`);
   const rows = result.words
     .map((word) => {
       const comparison = result.score_kind === "phoneme_similarity";
@@ -161,7 +170,7 @@ export function renderPronunciation(
       const personal = word.playback_start_ms != null && word.playback_end_ms != null;
       const unavailable = french ? "Repères audio indisponibles pour ce mot." : "Audio timing unavailable for this word.";
       const listen = `<div class="word-playback-buttons"><button type="button" class="word-listen" data-pronounce-word="${escapeHtml(word.word)}" ${playable ? "" : "disabled"} aria-pressed="false">${french ? "Écouter le modèle" : "Listen to model"}</button>
-        <button type="button" class="word-listen" data-word-clip="/api/recordings/${recordingId}/audio/clip?start_ms=${word.playback_start_ms}&amp;end_ms=${word.playback_end_ms}" ${personal ? "" : "disabled"} aria-pressed="false">${french ? "Écouter ma voix" : "Listen to my voice"}</button></div>${personal ? "" : `<small>${unavailable}</small>`}`;
+        <button type="button" class="word-listen" data-word-clip="${escapeHtml(clipUrl(recordingId, word.playback_start_ms!, word.playback_end_ms!))}" ${personal ? "" : "disabled"} aria-pressed="false">${french ? "Écouter ma voix" : "Listen to my voice"}</button></div>${personal ? "" : `<small>${unavailable}</small>`}`;
       return `<div class="pronunciation-word ${cls}"><strong>${escapeHtml(word.word)}</strong>${listen}<b>${score}</b><small>${evidence}${word.reason ? `<br>${escapeHtml(t(word.reason))}` : ""}</small></div>`;
     })
     .join("");

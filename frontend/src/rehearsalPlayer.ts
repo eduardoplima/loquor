@@ -1,9 +1,9 @@
 /** The take's audio in the report: one <audio> that plays every recorded segment in order,
  * so the whole take is heard as delivered, with a label naming the slide being heard.
- * Portuguese copy lives here, never in i18n.ts. */
+ * Copy comes from the instance's `RehearsalContext` (Portuguese by default), never i18n.ts. */
 
 import type { RehearsalReport } from "./rehearsalApi";
-import { segmentAudioUrl } from "./rehearsalApi";
+import { PT_CONTEXT, type RehearsalContext } from "./rehearsalContext";
 
 export interface PlaylistItem {
   segment_id: number;
@@ -17,7 +17,7 @@ export interface PlaylistItem {
 
 /** Every segment of every slide, in report order, whatever its analysis status: a failed
  * analysis still has its audio. */
-export function buildPlaylist(report: RehearsalReport): PlaylistItem[] {
+export function buildPlaylist(report: RehearsalReport, ctx: RehearsalContext = PT_CONTEXT): PlaylistItem[] {
   const items: PlaylistItem[] = [];
   let offset = 0;
   for (const slide of report.slides) {
@@ -29,7 +29,7 @@ export function buildPlaylist(report: RehearsalReport): PlaylistItem[] {
         part: seg.part,
         duration_ms: seg.duration_ms,
         offset_ms: offset,
-        url: segmentAudioUrl(report.session_id, seg.id),
+        url: ctx.api.segmentAudioUrl(report.session_id, seg.id),
       });
       offset += seg.duration_ms;
     }
@@ -47,18 +47,25 @@ function clock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export function playerLabel(playlist: PlaylistItem[], index: number, positionMs: number): string {
+export function playerLabel(
+  playlist: PlaylistItem[],
+  index: number,
+  positionMs: number,
+  ctx: RehearsalContext = PT_CONTEXT,
+): string {
+  const t = ctx.text;
   const item = playlist[index];
-  if (!item) return "Sem áudio gravado nesta tomada.";
+  if (!item) return t.noAudio;
   const parts = playlist.filter((i) => i.slide_n === item.slide_n).length;
-  const part = parts > 1 ? ` · parte ${item.part}` : "";
+  const part = parts > 1 ? t.part(item.part) : "";
   const last = playlist[playlist.length - 1];
   const total = last.offset_ms + last.duration_ms;
-  return `Tocando S${item.slide_n} — ${item.title}${part} · ${clock(item.offset_ms + positionMs)} / ${clock(total)}`;
+  return t.playing(item.slide_n, item.title, part, clock(item.offset_ms + positionMs), clock(total));
 }
 
-export function playerHtml(): string {
-  return '<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="Tocar o ensaio">▶ Tocar o ensaio</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" controls preload="none"></audio></div>';
+export function playerHtml(ctx: RehearsalContext = PT_CONTEXT): string {
+  const t = ctx.text;
+  return `<div class="rehearsal-player"><button type="button" class="rehearsal-play" aria-label="${t.playLabel}">${t.play}</button><span class="rehearsal-player-label" role="status"></span><audio class="rehearsal-audio" controls preload="none"></audio></div>`;
 }
 
 export interface PlayerHandle {
@@ -67,7 +74,12 @@ export interface PlayerHandle {
 }
 
 /** Wires a `playerHtml()` node. The audio's src is set only when an item is played. */
-export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): PlayerHandle {
+export function attachPlayer(
+  root: HTMLElement,
+  playlist: PlaylistItem[],
+  ctx: RehearsalContext = PT_CONTEXT,
+): PlayerHandle {
+  const t = ctx.text;
   const button = root.querySelector<HTMLButtonElement>(".rehearsal-play")!;
   const label = root.querySelector<HTMLElement>(".rehearsal-player-label")!;
   const audio = root.querySelector<HTMLAudioElement>(".rehearsal-audio")!;
@@ -85,13 +97,13 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
 
   if (!playlist.length) {
     button.disabled = true;
-    label.textContent = playerLabel(playlist, 0, 0);
+    label.textContent = playerLabel(playlist, 0, 0, ctx);
   }
 
   const showButton = () => {
     const playing = !audio.paused;
-    button.textContent = playing ? "⏸ Pausar" : "▶ Tocar o ensaio";
-    button.setAttribute("aria-label", playing ? "Pausar" : "Tocar o ensaio");
+    button.textContent = playing ? `⏸ ${t.pause}` : t.play;
+    button.setAttribute("aria-label", playing ? t.pause : t.playLabel);
   };
 
   /** Plays the current item; loads it first when the audio holds another one. */
@@ -99,7 +111,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
     const item = playlist[index];
     if (!item || disposed) return;
     if (audio.getAttribute("src") !== item.url) audio.src = item.url;
-    showLabel(playerLabel(playlist, index, audio.currentTime * 1000));
+    showLabel(playerLabel(playlist, index, audio.currentTime * 1000, ctx));
     audio.play().catch(() => {
       // A load failure arrives as an `error` event; a refused play leaves the player paused.
     });
@@ -128,7 +140,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
   audio.addEventListener("pause", showButton);
   audio.addEventListener("timeupdate", () => {
     if (playlist[index] && audio.getAttribute("src") === playlist[index].url)
-      showLabel(playerLabel(playlist, index, audio.currentTime * 1000));
+      showLabel(playerLabel(playlist, index, audio.currentTime * 1000, ctx));
   });
   audio.addEventListener("ended", () => {
     failures = [];
@@ -137,7 +149,7 @@ export function attachPlayer(root: HTMLElement, playlist: PlaylistItem[]): Playe
   });
   audio.addEventListener("error", () => {
     if (disposed || !playlist[index]) return;
-    failures.push(`Falha ao carregar o áudio do S${playlist[index].slide_n}.`);
+    failures.push(t.audioFailed(playlist[index].slide_n));
     if (advance()) showLabel(""); // the last item: the notice alone
     showButton();
   });

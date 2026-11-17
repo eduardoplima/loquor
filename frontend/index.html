@@ -353,34 +353,34 @@
       <section id="rehearsal" class="rehearsal" hidden lang="pt-BR" aria-labelledby="rehearsal-title">
         <header class="rehearsal-header">
           <h1 id="rehearsal-title">Ensaio</h1>
-          <span id="rehearsal-progress" class="rehearsal-progress"></span>
-          <span id="rehearsal-clock" class="rehearsal-clock" aria-label="Tempo gravado">0:00</span>
-          <a id="rehearsal-review" class="rehearsal-review" href="#rehearsal-script">Revisar roteiro</a>
+          <span id="rehearsal-progress" data-r="progress" class="rehearsal-progress"></span>
+          <span id="rehearsal-clock" data-r="clock" class="rehearsal-clock" aria-label="Tempo gravado">0:00</span>
+          <a id="rehearsal-review" data-r="review" class="rehearsal-review" href="#rehearsal-script">Revisar roteiro</a>
         </header>
-        <div id="rehearsal-setup" class="rehearsal-setup" hidden>
-          <button id="rehearsal-start" type="button" class="primary">Começar</button>
-          <a id="rehearsal-download" class="rehearsal-download" href="/api/rehearsal/script/download" download>Baixar roteiro atual (.md)</a>
+        <div id="rehearsal-setup" data-r="setup" class="rehearsal-setup" hidden>
+          <button id="rehearsal-start" data-r="start" type="button" class="primary">Começar</button>
+          <a id="rehearsal-download" data-r="download" class="rehearsal-download" href="/api/rehearsal/script/download" download>Baixar roteiro atual (.md)</a>
         </div>
-        <div id="rehearsal-take" class="rehearsal-take" hidden>
-          <article id="rehearsal-script-pane" class="rehearsal-script"></article>
+        <div id="rehearsal-take" data-r="take" class="rehearsal-take" hidden>
+          <article id="rehearsal-script-pane" data-r="script" class="rehearsal-script"></article>
           <div class="rehearsal-deck-pane">
-            <iframe id="rehearsal-deck" tabindex="-1" title="Apresentação" hidden></iframe>
+            <iframe id="rehearsal-deck" data-r="deck" tabindex="-1" title="Apresentação" hidden></iframe>
             <span class="rehearsal-paused" aria-hidden="true">Pausado</span>
-            <p id="rehearsal-deck-note" class="rehearsal-note" hidden></p>
+            <p id="rehearsal-deck-note" data-r="deck-note" class="rehearsal-note" hidden></p>
           </div>
         </div>
-        <div id="rehearsal-controls" class="rehearsal-controls">
-          <button id="rehearsal-resume" type="button" hidden>Retomar</button>
-          <button id="rehearsal-finish" type="button" hidden>Encerrar</button>
-          <button id="rehearsal-retry" type="button" hidden>Tentar de novo</button>
+        <div id="rehearsal-controls" data-r="controls" class="rehearsal-controls">
+          <button id="rehearsal-resume" data-r="resume" type="button" hidden>Retomar</button>
+          <button id="rehearsal-finish" data-r="finish" type="button" hidden>Encerrar</button>
+          <button id="rehearsal-retry" data-r="retry" type="button" hidden>Tentar de novo</button>
           <p class="rehearsal-keys">
             <kbd>Espaço</kbd> começar / pausar / retomar · <kbd>→</kbd> próximo slide ·
             <kbd>Esc</kbd> sai da edição; duas vezes: encerrar
           </p>
         </div>
-        <div id="rehearsal-script-review" class="rehearsal-script-review" hidden></div>
-        <p id="rehearsal-status" class="rehearsal-status" role="status" aria-live="polite"></p>
-        <div id="rehearsal-report" class="rehearsal-report" hidden></div>
+        <div id="rehearsal-script-review" data-r="review-pane" class="rehearsal-script-review" hidden></div>
+        <p id="rehearsal-status" data-r="status" class="rehearsal-status" role="status" aria-live="polite"></p>
+        <div id="rehearsal-report" data-r="report" class="rehearsal-report" hidden></div>
       </section>
       <section id="jurix" class="jurix" hidden lang="en" aria-labelledby="jurix-title">
         <header class="jurix-header">

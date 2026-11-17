@@ -1,4 +1,5 @@
-/** The rehearsal routes (`/api/rehearsal`). Field names mirror the backend JSON exactly. */
+/** The rehearsal routes (`/api/rehearsal`, and each JURIX script's `/api/jurix/rehearsal/<slug>`).
+ * Field names mirror the backend JSON exactly. */
 
 import type { PauseStats } from "./api";
 
@@ -180,43 +181,28 @@ const post = (body?: unknown): RequestInit =>
     ? { method: "POST" }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 
-const BASE = "/api/rehearsal";
-
-/** A segment's raw recording, as uploaded (WAV). */
-export const segmentAudioUrl = (sessionId: number, segmentId: number) =>
-  `${BASE}/sessions/${sessionId}/segments/${segmentId}/audio`;
-
-/** The working script as it stands now, edits applied, as a `.md` file. */
-export const DOWNLOAD_URL = "/api/rehearsal/script/download";
-
-export async function getScript(): Promise<Script> {
-  return parse(await fetch(`${BASE}/script`));
+/** The texts the server answers with that the client matches by exact value. They are the
+ * backend profile's (`loquor/rehearsal/profile.py`), so they differ by language. */
+export interface BackendMessages {
+  /** `service.DUPLICATE_SEGMENT`: a part it already stored. */
+  duplicateSegment: string;
+  /** `service.finish`: a finish or abandon of a session that is no longer recording. */
+  notRecording: string;
+  /** `script.edit_slide`: an edit that changes nothing. */
+  sameText: string;
 }
 
-export async function createRehearsal(
-  pauseThresholdMs?: number,
-): Promise<{ id: number; script: Script }> {
-  const body = pauseThresholdMs === undefined ? {} : { pause_threshold_ms: pauseThresholdMs };
-  return parse(await fetch(`${BASE}/sessions`, post(body)));
-}
+export const PT_BACKEND: BackendMessages = {
+  duplicateSegment: "segmento já recebido",
+  notRecording: "A sessão não está gravando.",
+  sameText: "texto igual ao atual",
+};
 
-/** The server's answer to a part it already stored (`service.DUPLICATE_SEGMENT`). */
-const DUPLICATE_SEGMENT = "segmento já recebido";
-
-/** A resend of a part the server already has: the earlier attempt landed but its response
- * was lost. The upload is done, not failed. */
-export function isDuplicateSegment(status: number, detail: string | undefined): boolean {
-  return status === 409 && detail === DUPLICATE_SEGMENT;
-}
-
-/** The server's answer to a finish or abandon of a session that is no longer recording
- * (`service.finish`). */
-const NOT_RECORDING = "A sessão não está gravando.";
-
-/** A finish whose earlier attempt landed but whose response was lost: already finished. */
-export function isAlreadyFinished(status: number, detail: string | undefined): boolean {
-  return status === 409 && detail === NOT_RECORDING;
-}
+export const EN_BACKEND: BackendMessages = {
+  duplicateSegment: "segment already received",
+  notRecording: "The session is not recording.",
+  sameText: "same as the current text",
+};
 
 /** Whether an upload error is worth another attempt. A 4xx (other than a timeout or rate
  * limit) is the server refusing this request, and it will refuse it again. */
@@ -225,35 +211,8 @@ export function isRetryableUpload(error: unknown): boolean {
   return error.status >= 500 || error.status === 408 || error.status === 429 || error.status < 400;
 }
 
-/** Uploads one part. Parts are numbered by the client, so a retry that arrives after a later
- * part keeps its place. Resolves to null when the server already had this part. */
-export async function uploadSegment(
-  sessionId: number,
-  wav: Blob,
-  settings: MediaTrackSettings,
-  meta: {
-    slide_n: number;
-    part: number;
-    client_started_ms: number | null;
-    client_ended_ms: number | null;
-  },
-): Promise<SegmentReceipt | null> {
-  const form = new FormData();
-  form.append("audio", wav, `slide-${meta.slide_n}-${meta.part}.wav`);
-  form.append("capture_meta", JSON.stringify(settings));
-  form.append("segment_meta", JSON.stringify(meta));
-  try {
-    return await parse<SegmentReceipt>(
-      await fetch(`${BASE}/sessions/${sessionId}/segments`, { method: "POST", body: form }),
-    );
-  } catch (error) {
-    if (error instanceof RehearsalError && isDuplicateSegment(error.status, error.message))
-      return null;
-    throw error;
-  }
-}
-
-/** The server's refusal of a text that would break the script's blocks (`script.normalize_text`). */
+/** The server's refusal of a text that would break the script's blocks (`script.normalize_text`);
+ * the Portuguese text, kept for the defence rehearsal (`rehearsalStrings` has every language). */
 export const BLOCK_BREAKING_LINE =
   "o texto não pode ter linha começando com '## ' nem uma linha '---'";
 
@@ -272,70 +231,162 @@ export function normalizeScriptText(text: string): string {
   return body.trim().replace(/\n{3,}/g, "\n\n");
 }
 
-/** Saves a typed change to a slide's script, made while paused at this part. A refused text
- * (422) or an unchanged one (409) is a `RehearsalError` that a retry would not fix. */
-export async function saveEdit(
-  sessionId: number,
-  meta: { slide_n: number; part: number; elapsed_ms: number; text: string },
-): Promise<EditReceipt> {
-  return parse(await fetch(`${BASE}/sessions/${sessionId}/edits`, post(meta)));
+export interface SegmentMeta {
+  slide_n: number;
+  part: number;
+  client_started_ms: number | null;
+  client_ended_ms: number | null;
 }
 
-/** The server's refusal of a script edit that changes nothing (`script.edit_slide`). */
-export const SAME_TEXT = "texto igual ao atual";
-
-export function isSameText(status: number, detail: string | undefined): boolean {
-  return status === 409 && detail === SAME_TEXT;
+/** One rehearsal's routes: the defence rehearsal at `/api/rehearsal`, or a JURIX script's at
+ * `/api/jurix/rehearsal/<slug>` (same sub-routes and payloads). */
+export interface RehearsalApi {
+  base: string;
+  /** The working script as it stands now, edits applied, as a `.md` file. */
+  downloadUrl: string;
+  /** A segment's raw recording, as uploaded (WAV). */
+  segmentAudioUrl(sessionId: number, segmentId: number): string;
+  /** A resend of a part the server already has: the earlier attempt landed but its response
+   * was lost. The upload is done, not failed. */
+  isDuplicateSegment(status: number, detail: string | undefined): boolean;
+  /** A finish whose earlier attempt landed but whose response was lost: already finished. */
+  isAlreadyFinished(status: number, detail: string | undefined): boolean;
+  isSameText(status: number, detail: string | undefined): boolean;
+  getScript(): Promise<Script>;
+  createRehearsal(pauseThresholdMs?: number): Promise<{ id: number; script: Script }>;
+  /** Uploads one part. Parts are numbered by the client, so a retry that arrives after a later
+   * part keeps its place. Resolves to null when the server already had this part. */
+  uploadSegment(
+    sessionId: number,
+    wav: Blob,
+    settings: MediaTrackSettings,
+    meta: SegmentMeta,
+  ): Promise<SegmentReceipt | null>;
+  /** Saves a typed change to a slide's script, made while paused at this part. A refused text
+   * (422) or an unchanged one (409) is a `RehearsalError` that a retry would not fix. */
+  saveEdit(
+    sessionId: number,
+    meta: { slide_n: number; part: number; elapsed_ms: number; text: string },
+  ): Promise<EditReceipt>;
+  /** Saves a slide's script text outside a take. A refused text (422) or an unchanged one (409)
+   * is a `RehearsalError` that a retry would not fix. */
+  saveScriptSlide(slide_n: number, text: string): Promise<EditReceipt>;
+  /** Closes the session. A resend after a lost response finds it finished: that is success. */
+  finishRehearsal(sessionId: number): Promise<void>;
+  /** `keepalive` lets the request outlive a page that is being closed. */
+  abandonRehearsal(sessionId: number, opts?: { keepalive?: boolean }): Promise<void>;
+  /** Queues a failed segment's analysis again. */
+  reanalyzeSegment(sessionId: number, segmentId: number): Promise<void>;
+  retryFeedback(sessionId: number): Promise<void>;
+  listRehearsals(): Promise<RehearsalSummary[]>;
+  getRehearsalReport(sessionId: number, thresholdMs?: number): Promise<RehearsalReport>;
 }
 
-/** Saves a slide's script text outside a take. A refused text (422) or an unchanged one (409)
- * is a `RehearsalError` that a retry would not fix. */
-export async function saveScriptSlide(slide_n: number, text: string): Promise<EditReceipt> {
-  return parse(
-    await fetch(`${BASE}/script/slides/${slide_n}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    }),
-  );
+export function createRehearsalApi(base: string, messages: BackendMessages): RehearsalApi {
+  const conflict = (text: string) => (status: number, detail: string | undefined) =>
+    status === 409 && detail === text;
+  const isDuplicateSegment = conflict(messages.duplicateSegment);
+  const isAlreadyFinished = conflict(messages.notRecording);
+  return {
+    base,
+    downloadUrl: `${base}/script/download`,
+    segmentAudioUrl: (sessionId, segmentId) =>
+      `${base}/sessions/${sessionId}/segments/${segmentId}/audio`,
+    isDuplicateSegment,
+    isAlreadyFinished,
+    isSameText: conflict(messages.sameText),
+
+    async getScript() {
+      return parse(await fetch(`${base}/script`));
+    },
+
+    async createRehearsal(pauseThresholdMs) {
+      const body = pauseThresholdMs === undefined ? {} : { pause_threshold_ms: pauseThresholdMs };
+      return parse(await fetch(`${base}/sessions`, post(body)));
+    },
+
+    async uploadSegment(sessionId, wav, settings, meta) {
+      const form = new FormData();
+      form.append("audio", wav, `slide-${meta.slide_n}-${meta.part}.wav`);
+      form.append("capture_meta", JSON.stringify(settings));
+      form.append("segment_meta", JSON.stringify(meta));
+      try {
+        return await parse<SegmentReceipt>(
+          await fetch(`${base}/sessions/${sessionId}/segments`, { method: "POST", body: form }),
+        );
+      } catch (error) {
+        if (error instanceof RehearsalError && isDuplicateSegment(error.status, error.message))
+          return null;
+        throw error;
+      }
+    },
+
+    async saveEdit(sessionId, meta) {
+      return parse(await fetch(`${base}/sessions/${sessionId}/edits`, post(meta)));
+    },
+
+    async saveScriptSlide(slide_n, text) {
+      return parse(
+        await fetch(`${base}/script/slides/${slide_n}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        }),
+      );
+    },
+
+    async finishRehearsal(sessionId) {
+      try {
+        await parse(await fetch(`${base}/sessions/${sessionId}/finish`, post()));
+      } catch (error) {
+        if (error instanceof RehearsalError && isAlreadyFinished(error.status, error.message)) return;
+        throw error;
+      }
+    },
+
+    async abandonRehearsal(sessionId, opts = {}) {
+      const init = opts.keepalive ? { ...post(), keepalive: true } : post();
+      await parse(await fetch(`${base}/sessions/${sessionId}/abandon`, init));
+    },
+
+    async reanalyzeSegment(sessionId, segmentId) {
+      await parse(await fetch(`${base}/sessions/${sessionId}/segments/${segmentId}/reanalyze`, post()));
+    },
+
+    async retryFeedback(sessionId) {
+      await parse(await fetch(`${base}/sessions/${sessionId}/feedback/retry`, post()));
+    },
+
+    async listRehearsals() {
+      return parse(await fetch(`${base}/sessions`));
+    },
+
+    async getRehearsalReport(sessionId, thresholdMs) {
+      const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
+      return parse(await fetch(`${base}/sessions/${sessionId}/report${q}`));
+    },
+  };
 }
 
-/** Closes the session. A resend after a lost response finds it finished: that is success. */
-export async function finishRehearsal(sessionId: number): Promise<void> {
-  try {
-    await parse(await fetch(`${BASE}/sessions/${sessionId}/finish`, post()));
-  } catch (error) {
-    if (error instanceof RehearsalError && isAlreadyFinished(error.status, error.message)) return;
-    throw error;
-  }
-}
+/** The defence rehearsal's routes, and its functions as plain exports. */
+export const PT_API = createRehearsalApi("/api/rehearsal", PT_BACKEND);
 
-/** `keepalive` lets the request outlive a page that is being closed. */
-export async function abandonRehearsal(
-  sessionId: number,
-  opts: { keepalive?: boolean } = {},
-): Promise<void> {
-  const init = opts.keepalive ? { ...post(), keepalive: true } : post();
-  await parse(await fetch(`${BASE}/sessions/${sessionId}/abandon`, init));
-}
-
-/** Queues a failed segment's analysis again. */
-export async function reanalyzeSegment(sessionId: number, segmentId: number): Promise<void> {
-  await parse(await fetch(`${BASE}/sessions/${sessionId}/segments/${segmentId}/reanalyze`, post()));
-}
-
-export async function retryFeedback(sessionId: number): Promise<void> {
-  await parse(await fetch(`${BASE}/sessions/${sessionId}/feedback/retry`, post()));
-}
-
-export async function listRehearsals(): Promise<RehearsalSummary[]> {
-  return parse(await fetch(`${BASE}/sessions`));
-}
-
-export async function getRehearsalReport(
-  sessionId: number,
-  thresholdMs?: number,
-): Promise<RehearsalReport> {
-  const q = thresholdMs !== undefined ? `?threshold_ms=${thresholdMs}` : "";
-  return parse(await fetch(`${BASE}/sessions/${sessionId}/report${q}`));
-}
+export const DOWNLOAD_URL = PT_API.downloadUrl;
+export const SAME_TEXT = PT_BACKEND.sameText;
+export const {
+  segmentAudioUrl,
+  isDuplicateSegment,
+  isAlreadyFinished,
+  isSameText,
+  getScript,
+  createRehearsal,
+  uploadSegment,
+  saveEdit,
+  saveScriptSlide,
+  finishRehearsal,
+  abandonRehearsal,
+  reanalyzeSegment,
+  retryFeedback,
+  listRehearsals,
+  getRehearsalReport,
+} = PT_API;

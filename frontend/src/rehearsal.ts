@@ -1,29 +1,24 @@
 /** The rehearsal view: the script block for the current slide beside the reveal.js deck,
  * one recorded segment per slide (or per part, when a pause splits a slide), uploaded in the
- * background while the talk goes on. Keyboard-driven so the hands stay off the mouse. All
- * copy is Portuguese and lives here, never in i18n.ts. */
+ * background while the talk goes on. Keyboard-driven so the hands stay off the mouse.
+ *
+ * One view per instance. With no options it is the defence rehearsal: the `#rehearsal`
+ * section of index.html, Portuguese, `/api/rehearsal`, the deck. A JURIX script passes its
+ * own root (filled with `rehearsalMarkup`), its `RehearsalContext` (English copy, its routes
+ * and hashes) and no deck. Elements are found by `data-r` role inside the root, never by id,
+ * so instances never see each other. Copy comes from the context, never from i18n.ts. */
 
 import { closeMic, openMic, type MicCapture } from "./capture";
 import { PcmRecorder } from "./recorder";
 import {
-  abandonRehearsal,
-  BLOCK_BREAKING_LINE,
   blockBreakingLine,
-  createRehearsal,
-  finishRehearsal,
-  getRehearsalReport,
-  getScript,
   isRetryableUpload,
-  listRehearsals,
   normalizeScriptText,
-  reanalyzeSegment,
-  retryFeedback,
-  saveEdit,
-  saveScriptSlide,
-  uploadSegment,
   type RehearsalReport,
   type Script,
 } from "./rehearsalApi";
+import { PT_CONTEXT, type RehearsalContext } from "./rehearsalContext";
+import type { RehearsalTarget } from "./rehearsalHash";
 import { clearRehearsalReport, formatClock, renderRehearsalReport, sessionRowHtml } from "./rehearsalReport";
 import {
   initialRehearsalState,
@@ -43,11 +38,59 @@ const ESC_WINDOW_MS = 2000;
 export interface RehearsalViewHandle {
   /** Show the rehearsal; with a session id, that session's report; with "script", the
    * script review page. */
-  show(target?: number | "script"): void;
+  show(target?: RehearsalTarget): void;
   hide(): void;
   isBusy(): boolean;
 }
 
+export interface RehearsalOptions {
+  /** The element holding the view's `data-r` parts; the `#rehearsal` section by default. */
+  root?: HTMLElement;
+  context?: RehearsalContext;
+  /** Whether to look for the reveal.js deck; without it the view shows the script only. */
+  deck?: boolean;
+  /** Called when the script cannot be loaded; true when the caller has shown why in place of
+   * the view, so the view adds nothing to its status line. */
+  onUnavailable?: (error: unknown) => boolean;
+}
+
+/** The `data-r` roles the view looks up inside its root. */
+export const REHEARSAL_ROLES = [
+  "progress", "clock", "review", "setup", "start", "download", "take", "script", "deck",
+  "deck-note", "controls", "resume", "finish", "retry", "review-pane", "status", "report",
+] as const;
+
+/** The view's markup for a root other than the `#rehearsal` section: the same structure and
+ * classes as index.html, with roles instead of ids. */
+export function rehearsalMarkup(ctx: RehearsalContext): string {
+  const t = ctx.text;
+  return `<header class="rehearsal-header">
+  <span data-r="progress" class="rehearsal-progress"></span>
+  <span data-r="clock" class="rehearsal-clock" aria-label="${t.clockLabel}">0:00</span>
+  <a data-r="review" class="rehearsal-review" href="${ctx.hashes.script}">${t.reviewLink}</a>
+</header>
+<div data-r="setup" class="rehearsal-setup" hidden>
+  <button data-r="start" type="button" class="primary">${t.start}</button>
+  <a data-r="download" class="rehearsal-download" href="${ctx.api.downloadUrl}" download>${t.download}</a>
+</div>
+<div data-r="take" class="rehearsal-take" hidden>
+  <article data-r="script" class="rehearsal-script"></article>
+  <div class="rehearsal-deck-pane">
+    <iframe data-r="deck" tabindex="-1" title="${t.deckTitle}" hidden></iframe>
+    <span class="rehearsal-paused" aria-hidden="true">${t.pausedBadge}</span>
+    <p data-r="deck-note" class="rehearsal-note" hidden></p>
+  </div>
+</div>
+<div data-r="controls" class="rehearsal-controls">
+  <button data-r="resume" type="button" hidden>${t.resume}</button>
+  <button data-r="finish" type="button" hidden>${t.finish}</button>
+  <button data-r="retry" type="button" hidden>${t.retry}</button>
+  <p class="rehearsal-keys">${t.keysHtml}</p>
+</div>
+<div data-r="review-pane" class="rehearsal-script-review" hidden></div>
+<p data-r="status" class="rehearsal-status" role="status" aria-live="polite"></p>
+<div data-r="report" class="rehearsal-report" hidden></div>`;
+}
 const REPORT_POLL_MS = 2000;
 const REPORT_MAX_FAILURES = 10; // consecutive failed polls before giving up
 const now = () => Math.round(performance.now());
@@ -56,34 +99,40 @@ function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-export function initRehearsal(): RehearsalViewHandle {
-  const el = <T extends HTMLElement = HTMLElement>(id: string) =>
-    document.getElementById(id) as T;
-  const section = el("rehearsal");
-  const setupEl = el("rehearsal-setup");
-  const takeEl = el("rehearsal-take");
-  const scriptEl = el("rehearsal-script-pane");
-  const deck = el<HTMLIFrameElement>("rehearsal-deck");
-  const deckNote = el("rehearsal-deck-note");
-  const progressEl = el("rehearsal-progress");
-  const clockEl = el("rehearsal-clock");
-  const statusEl = el("rehearsal-status");
-  const startBtn = el<HTMLButtonElement>("rehearsal-start");
-  const finishBtn = el<HTMLButtonElement>("rehearsal-finish");
-  const resumeBtn = el<HTMLButtonElement>("rehearsal-resume");
-  const retryBtn = el<HTMLButtonElement>("rehearsal-retry");
-  const controlsEl = el("rehearsal-controls");
-  const reportEl = el("rehearsal-report");
-  const reviewEl = el("rehearsal-script-review");
-  const reviewLink = el("rehearsal-review");
+export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHandle {
+  // The defence rehearsal keeps the ids its page and tests know; other instances have none.
+  const legacyIds = options.root === undefined;
+  const section = options.root ?? (document.getElementById("rehearsal") as HTMLElement);
+  const ctx = options.context ?? PT_CONTEXT;
+  const t = ctx.text;
+  const api = ctx.api;
+  const useDeck = options.deck ?? true;
+  const el = <T extends HTMLElement = HTMLElement>(role: (typeof REHEARSAL_ROLES)[number]) =>
+    section.querySelector(`[data-r="${role}"]`) as T;
+  const setupEl = el("setup");
+  const takeEl = el("take");
+  const scriptEl = el("script");
+  const deck = el<HTMLIFrameElement>("deck");
+  const deckNote = el("deck-note");
+  const progressEl = el("progress");
+  const clockEl = el("clock");
+  const statusEl = el("status");
+  const startBtn = el<HTMLButtonElement>("start");
+  const finishBtn = el<HTMLButtonElement>("finish");
+  const resumeBtn = el<HTMLButtonElement>("resume");
+  const retryBtn = el<HTMLButtonElement>("retry");
+  const controlsEl = el("controls");
+  const reportEl = el("report");
+  const reviewEl = el("review-pane");
+  const reviewLink = el("review");
   const summaryEl = document.createElement("p");
-  summaryEl.id = "rehearsal-summary";
+  if (legacyIds) summaryEl.id = "rehearsal-summary";
   summaryEl.className = "muted";
   const sessionsEl = document.createElement("ul");
-  sessionsEl.id = "rehearsal-sessions";
+  if (legacyIds) sessionsEl.id = "rehearsal-sessions";
   sessionsEl.className = "rehearsal-sessions";
   // The links under the summary.
-  setupEl.append(summaryEl, el("rehearsal-download"), sessionsEl);
+  setupEl.append(summaryEl, el("download"), sessionsEl);
 
   const recorder = new PcmRecorder();
   let state: RehearsalState = initialRehearsalState;
@@ -127,6 +176,11 @@ export function initRehearsal(): RehearsalViewHandle {
   let escArmedAt: number | null = null;
   let escTimer: number | undefined;
   let skipFailed = false;
+  /** The last upload status is a failure with nothing left to send. */
+  let uploadFailed = false;
+
+  /** On screen: not hidden, and (for a root a caller moves around) in the document. */
+  const shown = () => !section.hidden && section.isConnected;
 
   function say(text: string, error = false): void {
     notice = text;
@@ -136,7 +190,7 @@ export function initRehearsal(): RehearsalViewHandle {
 
   function renderStatus(): void {
     statusEl.textContent = [notice, captureText, uploadText].filter(Boolean).join(" · ");
-    statusEl.classList.toggle("error", noticeError || uploadText.startsWith("falhou"));
+    statusEl.classList.toggle("error", noticeError || uploadFailed);
   }
 
   /** Read after a dispatch, where TypeScript's narrowing of `state.phase` is stale. */
@@ -163,19 +217,18 @@ export function initRehearsal(): RehearsalViewHandle {
     progressEl.hidden = away;
     clockEl.hidden = away;
     startBtn.disabled = phase !== "ready" || starting;
-    startBtn.textContent = starting ? "Preparando…" : "Começar";
+    startBtn.textContent = starting ? t.preparing : t.start;
     const halted = phase === "paused" || phase === "editing";
     finishBtn.hidden = !(phase === "recording" || halted || (phase === "finishing" && skipFailed));
-    finishBtn.textContent = phase === "finishing" ? "Encerrar sem os trechos" : "Encerrar";
+    finishBtn.textContent = phase === "finishing" ? t.finishWithout : t.finish;
     finishBtn.disabled = phase === "finishing" && completing;
     resumeBtn.hidden = away || !halted;
     retryBtn.hidden = !(phase === "finishing" && !completing);
     retryBtn.disabled = completing;
     if (script && state.slide > 0) {
       const slide = script.slides[state.slide - 1];
-      const part = state.part > 1 ? ` · parte ${state.part}` : "";
-      progressEl.textContent = `S${slide.n} de ${script.slides.length} · alvo ${formatClock(slide.target_s)}${part}`;
-    } else progressEl.textContent = script ? `${script.slides.length} slides` : "";
+      progressEl.textContent = t.progress(slide.n, script.slides.length, formatClock(slide.target_s), state.part);
+    } else progressEl.textContent = script ? t.slidesCount(script.slides.length) : "";
     renderClock();
   }
 
@@ -226,14 +279,13 @@ export function initRehearsal(): RehearsalViewHandle {
 
   async function setupDeck(run: number): Promise<void> {
     if (hasDeck) return;
-    const ok = await deckAvailable();
+    const ok = useDeck && (await deckAvailable());
     if (run !== generation) return;
     hasDeck = ok;
     deck.hidden = !ok;
     deckNote.hidden = ok;
     if (!ok) {
-      deckNote.textContent =
-        "Apresentação não configurada (LOQUOR_REHEARSAL_DECK): só o roteiro.";
+      deckNote.textContent = t.noDeck;
       return;
     }
     deckLoaded = false;
@@ -260,54 +312,61 @@ export function initRehearsal(): RehearsalViewHandle {
     stopPolling();
     let report: RehearsalReport;
     try {
-      report = await getRehearsalReport(id);
+      report = await api.getRehearsalReport(id);
     } catch (error) {
       if (run !== reportRun) return;
       reportFailures += 1;
       const retry = isRetryableUpload(error) && reportFailures < REPORT_MAX_FAILURES;
-      say(`Relatório indisponível: ${message(error)}${retry ? " (tentando de novo…)" : ""}`, true);
+      say(t.reportUnavailable(message(error), retry), true);
       if (retry) pollTimer = window.setTimeout(() => void showReport(id, run), REPORT_POLL_MS);
       return;
     }
     if (run !== reportRun) return;
     reportFailures = 0;
     say("");
-    renderRehearsalReport(reportEl, report, {
-      retryFeedback: () => {
-        void retryFeedback(id)
-          .then(() => showReport(id, run))
-          .catch((error) => {
-            if (run === reportRun) say(`Não foi possível tentar de novo: ${message(error)}`, true);
-          });
+    renderRehearsalReport(
+      reportEl,
+      report,
+      {
+        retryFeedback: () => {
+          void api
+            .retryFeedback(id)
+            .then(() => showReport(id, run))
+            .catch((error) => {
+              if (run === reportRun) say(t.retryFeedbackFailed(message(error)), true);
+            });
+        },
+        reanalyze: (segmentId) => {
+          void api
+            .reanalyzeSegment(id, segmentId)
+            .then(() => showReport(id, run)) // pending again: the report polls until it is done
+            .catch((error) => {
+              if (run === reportRun) say(t.reanalyzeFailed(message(error)), true);
+            });
+        },
       },
-      reanalyze: (segmentId) => {
-        void reanalyzeSegment(id, segmentId)
-          .then(() => showReport(id, run)) // pending again: the report polls until it is done
-          .catch((error) => {
-            if (run === reportRun) say(`Não foi possível reprocessar: ${message(error)}`, true);
-          });
-      },
-    });
+      ctx,
+    );
     if (report.analysis_pending > 0 || report.feedback_status === "pending")
       pollTimer = window.setTimeout(() => void showReport(id, run), REPORT_POLL_MS);
   }
 
   function renderSummary(): void {
     summaryEl.textContent = script
-      ? `${script.slides.length} slides · ⏱ ${formatClock(script.total_target_s)} · ${script.checkpoints.length} checkpoints`
+      ? t.summary(script.slides.length, formatClock(script.total_target_s), script.checkpoints.length)
       : "";
   }
 
   async function refreshSessions(): Promise<void> {
     const run = generation;
     try {
-      const rows = await listRehearsals();
+      const rows = await api.listRehearsals();
       if (run !== generation) return;
       sessionsEl.innerHTML = rows.length
-        ? rows.map((r) => sessionRowHtml(r, script ? script.slides.length : null)).join("")
-        : "<li>Nenhum ensaio ainda.</li>";
+        ? rows.map((r) => sessionRowHtml(r, script ? script.slides.length : null, ctx)).join("")
+        : `<li>${t.noSessions}</li>`;
     } catch {
-      if (run === generation) sessionsEl.innerHTML = "<li>Não foi possível listar os ensaios.</li>";
+      if (run === generation) sessionsEl.innerHTML = `<li>${t.sessionsFailed}</li>`;
     }
   }
 
@@ -317,20 +376,15 @@ export function initRehearsal(): RehearsalViewHandle {
     if (loading) return;
     loading = true;
     const run = generation;
-    say("Carregando o roteiro…");
+    say(t.loadingScript);
     try {
-      const loaded = await getScript();
+      const loaded = await api.getScript();
       if (run !== generation) return;
       script = loaded;
     } catch (error) {
       if (run !== generation) return;
-      const text = message(error);
-      say(
-        text.includes("LOQUOR_REHEARSAL_SCRIPT")
-          ? `Roteiro indisponível: ${text}`
-          : `Roteiro indisponível: ${text} (verifique LOQUOR_REHEARSAL_SCRIPT).`,
-        true,
-      );
+      if (options.onUnavailable?.(error)) say("");
+      else say(t.scriptUnavailable(message(error)), true);
       return;
     } finally {
       loading = false;
@@ -347,7 +401,7 @@ export function initRehearsal(): RehearsalViewHandle {
   /** Opens the mic if it is not open yet. Returns false (with the reason on screen) if not. */
   async function acquireMic(run: number): Promise<boolean> {
     if (mic) return true;
-    say("Aguardando o microfone…");
+    say(t.waitingMic);
     let opened: MicCapture;
     try {
       opened = await requestMic();
@@ -356,23 +410,19 @@ export function initRehearsal(): RehearsalViewHandle {
       if (run !== generation) return false;
       const denied = error instanceof DOMException && error.name === "NotAllowedError";
       say(
-        denied
-          ? "Acesso ao microfone negado. Permita o microfone no navegador e tente de novo."
-          : `Microfone indisponível: ${message(error)}`,
+        denied ? t.micDenied : t.micUnavailable(message(error)),
         true,
       );
       return false;
     }
     const s = opened.settings;
     const processing = [
-      s.echoCancellation && "cancelamento de eco",
-      s.noiseSuppression && "supressão de ruído",
-      s.autoGainControl && "controle automático de ganho",
+      s.echoCancellation && t.echoCancellation,
+      s.noiseSuppression && t.noiseSuppression,
+      s.autoGainControl && t.autoGainControl,
     ].filter(Boolean);
     say(
-      processing.length
-        ? `O navegador manteve ${processing.join(", ")}: as pausas podem sair imprecisas.`
-        : "Microfone pronto. Espaço para começar.",
+      processing.length ? t.processingKept(processing.join(", ")) : t.micReady,
       processing.length > 0,
     );
     return true;
@@ -384,7 +434,7 @@ export function initRehearsal(): RehearsalViewHandle {
     const opts = { isRetryable: isRetryableUpload };
     const q = new UploadQueue<QueueItem>(async (item) => {
       if (item.kind === "edit") {
-        await saveEdit(id, {
+        await api.saveEdit(id, {
           slide_n: item.slide,
           part: item.part,
           elapsed_ms: item.elapsedMs,
@@ -392,7 +442,7 @@ export function initRehearsal(): RehearsalViewHandle {
         });
         return;
       }
-      const receipt = await uploadSegment(id, item.blob, settings, {
+      const receipt = await api.uploadSegment(id, item.blob, settings, {
         slide_n: item.slide,
         part: item.part,
         client_started_ms: item.startedMs,
@@ -402,17 +452,17 @@ export function initRehearsal(): RehearsalViewHandle {
         captureShown = true;
         const v = receipt.capture_verification;
         if (!v.ok) {
-          captureText = `Captura não verificada: ${v.problems.join("; ")}`;
+          captureText = t.captureUnverified(v.problems.join("; "));
           renderStatus();
         }
       }
     }, opts);
     q.onStatus = (pending, failed, lastError) => {
       if (q !== queue) return;
-      const failedText = lastError ? `falhou ${failed}: ${lastError}` : `falhou ${failed}`;
-      uploadText = [pending > 0 && `enviando ${pending}`, failed > 0 && failedText]
+      uploadText = [pending > 0 && t.uploading(pending), failed > 0 && t.uploadFailed(failed, lastError)]
         .filter(Boolean)
         .join(" · ");
+      uploadFailed = pending === 0 && failed > 0; // the text then starts with the failure
       renderStatus();
     };
     return q;
@@ -426,15 +476,15 @@ export function initRehearsal(): RehearsalViewHandle {
     let created: number | null = null;
     try {
       if (!(await acquireMic(run)) || !mic) return;
-      const session = await createRehearsal(PAUSE_THRESHOLD_MS);
+      const session = await api.createRehearsal(PAUSE_THRESHOLD_MS);
       created = session.id;
       if (run !== generation) {
-        void abandonRehearsal(session.id).catch(() => {});
+        void api.abandonRehearsal(session.id).catch(() => {});
         return;
       }
       await recorder.start(mic.stream);
       if (run !== generation) {
-        void abandonRehearsal(session.id).catch(() => {});
+        void api.abandonRehearsal(session.id).catch(() => {});
         return;
       }
       sessionId = session.id;
@@ -443,6 +493,7 @@ export function initRehearsal(): RehearsalViewHandle {
       captureShown = false;
       captureText = "";
       uploadText = "";
+      uploadFailed = false;
       elapsedMs = 0;
       partStartedMs = now();
       startClock();
@@ -452,11 +503,11 @@ export function initRehearsal(): RehearsalViewHandle {
       dispatch({ type: "LOADED", totalSlides: session.script.slides.length });
       dispatch({ type: "START" });
       showSlide(1);
-      say("Gravando.");
+      say(t.recording);
     } catch (error) {
-      if (created !== null) void abandonRehearsal(created).catch(() => {});
+      if (created !== null) void api.abandonRehearsal(created).catch(() => {});
       await recorder.cancel();
-      if (run === generation) say(`Não foi possível começar: ${message(error)}`, true);
+      if (run === generation) say(t.startFailed(message(error)), true);
     } finally {
       starting = false;
       if (run === generation) render();
@@ -506,9 +557,9 @@ export function initRehearsal(): RehearsalViewHandle {
     const h2 = document.createElement("h2");
     h2.textContent = `S${slide.n} — ${slide.title}`;
     const textarea = document.createElement("textarea");
-    textarea.id = "rehearsal-editor";
+    if (legacyIds) textarea.id = "rehearsal-editor";
     textarea.className = "rehearsal-editor";
-    textarea.lang = "pt-BR";
+    textarea.lang = ctx.lang;
     textarea.spellcheck = false;
     textarea.value = slide.text;
     textarea.addEventListener("keydown", (event) => {
@@ -524,7 +575,7 @@ export function initRehearsal(): RehearsalViewHandle {
     textarea.addEventListener("focus", () => {
       if (editor !== textarea || state.phase !== "paused") return;
       dispatch({ type: "EDIT" }); // clicked back into the text
-      say("Pausado · editando. Esc sai da edição.");
+      say(t.editing);
     });
     scriptEl.replaceChildren(h2, textarea);
     scriptEl.scrollTop = 0;
@@ -532,7 +583,7 @@ export function initRehearsal(): RehearsalViewHandle {
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     dispatch({ type: "EDIT" }); // in case focus() did not fire (window not focused)
-    say("Pausado · editando. Esc sai da edição.");
+    say(t.editing);
   }
 
   /** Leaves the textarea (it stays on screen): a changed, non-blank text is queued as an edit
@@ -548,7 +599,7 @@ export function initRehearsal(): RehearsalViewHandle {
     if (blockBreakingLine(textarea.value)) { // the raw text, as the server checks it
       textarea.focus(); // back to `editing` through the focus listener, if it had left
       if (phaseNow() === "paused") dispatch({ type: "EDIT" });
-      say(BLOCK_BREAKING_LINE, true);
+      say(t.blockBreakingLine, true);
       return "refused";
     }
     const text = normalizeScriptText(textarea.value); // as the server will store it
@@ -567,7 +618,7 @@ export function initRehearsal(): RehearsalViewHandle {
     textarea.blur();
     escArmedAt = null; // the Esc that left the edit is not the first of two to finish
     if (state.phase === "editing") dispatch({ type: "EDIT_DONE" });
-    say(blank ? "Texto vazio: edição não salva." : "Pausado. Espaço para retomar.", blank);
+    say(blank ? t.blankEdit : t.pausedHint, blank);
     return blank ? "blank" : "closed";
   }
 
@@ -580,7 +631,7 @@ export function initRehearsal(): RehearsalViewHandle {
     startClock();
     dispatch({ type: "RESUME" });
     showSlide(state.slide); // the rendered (perhaps edited) text replaces the textarea
-    say(closed === "blank" ? "Gravando. Texto vazio: edição não salva." : "Gravando.");
+    say(closed === "blank" ? t.recordingBlankEdit : t.recording);
   }
 
   function finish(): void {
@@ -596,7 +647,7 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   /** Sends what is left, closes the session server-side and goes to the report. Repeatable:
-   * "Tentar de novo" calls it again after a failure. */
+   * the retry button calls it again after a failure. */
   async function complete(ignoreFailed = false): Promise<void> {
     if (state.phase !== "finishing" || completing || !queue || sessionId === null) return;
     completing = true;
@@ -605,24 +656,19 @@ export function initRehearsal(): RehearsalViewHandle {
     const id = sessionId;
     let finished = false;
     try {
-      say("Enviando os últimos trechos…");
+      say(t.sendingLast);
       const { failed } = await queue.drain();
       if (run !== generation) return;
       if (failed.length > 0 && !ignoreFailed) {
         skipFailed = true;
-        say(
-          failed.length === 1
-            ? "1 envio falhou. Tente de novo, ou encerre sem ele."
-            : `${failed.length} envios falharam. Tente de novo, ou encerre sem eles.`,
-          true,
-        );
+        say(t.uploadsFailed(failed.length), true);
         return;
       }
-      say("Encerrando o ensaio…");
-      await finishRehearsal(id);
+      say(t.finishing);
+      await api.finishRehearsal(id);
       finished = run === generation;
     } catch (error) {
-      if (run === generation) say(`Não foi possível encerrar: ${message(error)}`, true);
+      if (run === generation) say(t.finishFailed(message(error)), true);
     } finally {
       completing = false;
       if (!finished) {
@@ -633,11 +679,11 @@ export function initRehearsal(): RehearsalViewHandle {
       }
     }
     if (!finished) return;
-    // Leave "finishing" before any await, so "Tentar de novo" cannot run a second finish.
+    // Leave "finishing" before any await, so the retry button cannot run a second finish.
     skipFailed = false;
     dispatch({ type: "FINISHED" });
     releaseCapture(); // the tail after the last cut is discarded
-    if (!section.hidden) location.hash = `#rehearsal-report=${id}`; // not if the user left
+    if (shown()) location.hash = ctx.hashes.report(id); // not if the user left
   }
 
   function releaseCapture(): void {
@@ -661,7 +707,7 @@ export function initRehearsal(): RehearsalViewHandle {
       .then((opened) => {
         if (epoch !== micEpoch) {
           closeMic(opened);
-          throw new Error("microfone liberado antes de abrir");
+          throw new Error(t.micReleased);
         }
         mic = opened;
         return opened;
@@ -680,7 +726,7 @@ export function initRehearsal(): RehearsalViewHandle {
     stopPolling();
     const { phase } = state;
     if ((phase === "recording" || phase === "paused" || phase === "editing") && sessionId !== null)
-      void abandonRehearsal(sessionId, { keepalive }).catch(() => {});
+      void api.abandonRehearsal(sessionId, { keepalive }).catch(() => {});
     if (phase !== "finishing") void recorder.cancel();
     releaseMic();
     window.clearInterval(clockTimer);
@@ -700,6 +746,7 @@ export function initRehearsal(): RehearsalViewHandle {
     notice = "";
     noticeError = false;
     uploadText = "";
+    uploadFailed = false;
     captureText = "";
     editor = null; // an unsent edit is lost with the take, as its audio is
     scriptEl.replaceChildren();
@@ -710,20 +757,20 @@ export function initRehearsal(): RehearsalViewHandle {
 
   function onEscape(): void {
     if (state.phase !== "recording" && state.phase !== "paused") return;
-    const t = performance.now();
-    if (escArmedAt !== null && t - escArmedAt <= ESC_WINDOW_MS) {
+    const at = performance.now();
+    if (escArmedAt !== null && at - escArmedAt <= ESC_WINDOW_MS) {
       escArmedAt = null;
       window.clearTimeout(escTimer);
       finish();
       return;
     }
-    escArmedAt = t;
+    escArmedAt = at;
     const before = notice;
-    say("Pressione Esc de novo para encerrar");
+    say(t.escAgain);
     window.clearTimeout(escTimer);
     escTimer = window.setTimeout(() => {
       escArmedAt = null;
-      if (notice === "Pressione Esc de novo para encerrar") say(before);
+      if (notice === t.escAgain) say(before);
     }, ESC_WINDOW_MS);
   }
 
@@ -735,7 +782,7 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   window.addEventListener("keydown", (event) => {
-    if (section.hidden || viewingReport || viewingScript || ignoredTarget(event.target)) return;
+    if (!shown() || viewingReport || viewingScript || ignoredTarget(event.target)) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === " " || event.code === "Space") {
       event.preventDefault(); // no page scroll, and no click on a focused button
@@ -755,7 +802,7 @@ export function initRehearsal(): RehearsalViewHandle {
   });
   // A focused button is clicked by Space on keyup; the keydown handler already acted.
   window.addEventListener("keyup", (event) => {
-    if (section.hidden || viewingReport || viewingScript || ignoredTarget(event.target)) return;
+    if (!shown() || viewingReport || viewingScript || ignoredTarget(event.target)) return;
     if (event.key === " " || event.code === "Space") event.preventDefault();
   });
 
@@ -799,31 +846,26 @@ export function initRehearsal(): RehearsalViewHandle {
   }
 
   async function showReview(run: number): Promise<void> {
-    say("Carregando o roteiro…");
+    say(t.loadingScript);
     let loaded: Script;
     try {
-      loaded = await getScript();
+      loaded = await api.getScript();
     } catch (error) {
       if (run !== reportRun) return;
-      const text = message(error);
-      say(
-        text.includes("LOQUOR_REHEARSAL_SCRIPT")
-          ? `Roteiro indisponível: ${text}`
-          : `Roteiro indisponível: ${text} (verifique LOQUOR_REHEARSAL_SCRIPT).`,
-        true,
-      );
+      if (options.onUnavailable?.(error)) say("");
+      else say(t.scriptUnavailable(message(error)), true);
       return;
     }
-    const deckOk = await deckAvailable();
+    const deckOk = useDeck && (await deckAvailable());
     if (run !== reportRun) return;
     say("");
-    review = renderScriptReview(reviewEl, loaded, deckOk, { save: saveScriptSlide });
+    review = renderScriptReview(reviewEl, loaded, deckOk, { save: api.saveScriptSlide }, ctx);
   }
 
   render();
 
   return {
-    show(target?: number | "script") {
+    show(target?: RehearsalTarget) {
       section.hidden = false;
       if (target === "script") {
         if (busy()) return; // never interrupt a take
@@ -847,6 +889,7 @@ export function initRehearsal(): RehearsalViewHandle {
         viewingReport = true;
         releaseMic();
         uploadText = "";
+        uploadFailed = false;
         captureText = "";
         say("");
         reportRun += 1;

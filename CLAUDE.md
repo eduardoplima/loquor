@@ -25,6 +25,13 @@ The script is seeded once from `LOQUOR_REHEARSAL_SCRIPT` into `rehearsal.db` and
 during pauses or in the review view (`#rehearsal-script`); the file is never re-read (to reseed, delete the `rehearsal_scripts` row with `PRAGMA foreign_keys=ON`).
 Design: `docs/superpowers/specs/2026-11-09-rehearsal-design.md`.
 
+The JURIX tab (`#jurix`) drills English content read from `LOQUOR_JURIX_DIR` (scripts, terms,
+numbers, `say.tsv` spoken forms, `lexicon.tsv` for words outside CMUdict): attempts are scored
+per phoneme and stored in `jurix.db`, and each script has a timed English rehearsal with its own
+`jurix-rehearsal-<slug>.db`. Neither shares an axis with the three modes or with the pt
+rehearsal. The supplementary lexicon applies only to JURIX attempts (`assess_with_lexicon`).
+Design: `docs/superpowers/specs/2026-11-16-jurix-drills-design.md`.
+
 The owner is a Python developer and data scientist. Skip beginner explanation. Prefer
 boring, readable, tested code over clever code.
 
@@ -128,6 +135,7 @@ LOQUOR_GM=scripted uv run uvicorn loquor.main:app --reload   # same, with the ca
 LOQUOR_GM=claude uv run uvicorn loquor.main:app --reload     # same, narrated by Claude sonnet via `claude -p` (~4 s/reply)
 LOQUOR_GM=codex uv run uvicorn loquor.main:app --reload      # same, narrated via the Codex CLI (~7 s/reply)
 LOQUOR_REHEARSAL_SCRIPT=path/to/roteiro.md LOQUOR_REHEARSAL_DECK=path/to/deck uv run uvicorn loquor.main:app --reload   # same, with the rehearsal view (pt-BR; LOQUOR_REHEARSAL_FEEDBACK='' to keep text local)
+LOQUOR_JURIX_DIR=path/to/jurix/talk uv run uvicorn loquor.main:app --reload   # same, with the JURIX tab (en drills + timed rehearsals)
 cd frontend && npm run dev                   # frontend dev server (proxies /api)
 uv run pytest                                # backend tests
 cd frontend && npm test                      # frontend unit tests
@@ -159,6 +167,9 @@ milestones, detailed in the design doc:
 - **R1** — Rehearsal view: per-slide capture, pt cadence metrics, claude -p discourse feedback. *Done.*
 - **R2** — Living script: edit while paused, persisted across takes, `.md` download, before/final/spoken report. *Done.*
 - **R3** — Script review view: every slide with the deck beside an editable text, saved on blur, no session, take playback. *Done.*
+- **J1** — JURIX backend: content loader and lint, per-call lexicon, `jurix.db`, drill routes. *Done.*
+- **J2** — JURIX tab: term, number and sentence drills with phoneme scores, weak words. *Done.*
+- **J3** — Timed English rehearsal per JURIX script: rehearsal profiles, instantiable view. *Done.*
 
 ## Maintaining this file
 

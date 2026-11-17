@@ -7,6 +7,7 @@ Unknown words and failed alignment never become zero pronunciation scores.
 """
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -49,9 +50,15 @@ class PhoneScorerHead(nn.Module):
 
 
 class LocalPronunciationAssessor:
-    def __init__(self, root: Path | None = None, device: str = "cpu") -> None:
+    def __init__(
+        self, root: Path | None = None, device: str = "cpu", *,
+        extra_lexicon: Mapping[str, list[list[str]]] | None = None,
+    ) -> None:
+        """`extra_lexicon` supplements CMUdict (see `lexicon.targets`); callers validate its
+        phones against `lexicon.PHONE_IDS` when they load it."""
         self.root = root or model_dir()
         self.device = device
+        self.extra_lexicon = extra_lexicon
         self._lock = Lock()
         self._loaded = False
         self._ctc: Any = None
@@ -110,7 +117,7 @@ class LocalPronunciationAssessor:
             return self._assess(wav_path, transcript)
 
     def _assess(self, wav_path: Path, transcript: str) -> AssessmentResult:
-        words = targets(transcript)
+        words = targets(transcript, extra=self.extra_lexicon)
         if not words or len(words) > 150:
             raise ValueError("Use a transcript containing between 1 and 150 words.")
         rows = [WordAssessment(position=i, word=w.word,

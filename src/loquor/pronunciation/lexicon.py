@@ -1,6 +1,7 @@
 """CMU dictionary targets, retaining occurrence identity and explicit unsupported words."""
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pronouncing
@@ -30,18 +31,26 @@ class TargetWord:
     filler: bool
 
 
-def targets(transcript: str) -> list[TargetWord]:
+def targets(
+    transcript: str, extra: Mapping[str, list[list[str]]] | None = None,
+) -> list[TargetWord]:
+    """`extra` maps a lowercase word to lowercase phone lists without stress digits. A word
+    found there uses those variants instead of CMUdict, so a pronunciation can be pinned."""
     result = []
     # Keep bracketed ASR fillers, contractions, repeated words and unsupported numbers.
     for word in re.findall(r"\[[A-Za-z]+\]|[\w]+(?:['’][\w]+)*", transcript):
         normalized = word.strip("[]").replace("’", "'").lower()
         filler = normalized in {"um", "uh", "erm", "er"}
-        pronunciations = pronouncing.phones_for_word(normalized)
-        if filler and not pronunciations:
-            pronunciations = ["AH M" if normalized in {"um", "erm"} else "AH"]
+        if extra is not None and normalized in extra:
+            candidates = extra[normalized]
+        else:
+            pronunciations = pronouncing.phones_for_word(normalized)
+            if filler and not pronunciations:
+                pronunciations = ["AH M" if normalized in {"um", "erm"} else "AH"]
+            candidates = [[re.sub(r"\d", "", p).lower() for p in pronunciation.split()]
+                          for pronunciation in pronunciations]
         variants = []
-        for pronunciation in pronunciations:
-            phones = [re.sub(r"\d", "", p).lower() for p in pronunciation.split()]
+        for phones in candidates:
             if phones not in variants and all(p in PHONE_IDS for p in phones):
                 variants.append(phones)
         result.append(TargetWord(word, variants, filler))

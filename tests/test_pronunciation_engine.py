@@ -20,7 +20,7 @@ def controlled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Controlled:
     assessor._vocab = {"<pad>": 0, "æ": 1, "ə": 2, "x": 3}
     words = [SimpleNamespace(word="at", variants=[["ae"]], filler=False),
              SimpleNamespace(word="uh", variants=[["ah"]], filler=True)]
-    monkeypatch.setattr(engine, "targets", lambda _: words)
+    monkeypatch.setattr(engine, "targets", lambda _, extra=None: words)
     extractor = Mock(return_value=SimpleNamespace(input_values=torch.ones(1, 4000)))
     assessor._ctc_features = assessor._backbone_features = extractor
     logits = torch.tensor([[[20., 4., 2., 1.], [20., 0., 3., 1.],
@@ -82,3 +82,22 @@ def test_invalid_model_or_alignment_output_is_unassessed(
     assert all(w.score is None and not w.phones and w.reason for w in result.words)
     if field in {"logits", "hidden", "spans"}:
         assessor._head.assert_not_called()
+
+
+def test_supplemental_lexicon_lets_an_unknown_word_reach_the_aligner(tmp_path: Path) -> None:
+    path = write_wav(tmp_path / "audio.wav")
+    plain = engine.LocalPronunciationAssessor(tmp_path)
+    plain._loaded = True
+    result = plain.assess(path, "zorblat")
+    assert result.words[0].reason is not None
+    assert "unsupported dictionary words: zorblat" in result.words[0].reason
+
+    # `tr` is a scorer phone with no symbol in the pinned CTC vocab: the clip is refused
+    # by the alignment check, not by the dictionary check.
+    supplemented = engine.LocalPronunciationAssessor(
+        tmp_path, extra_lexicon={"zorblat": [["z", "ao", "tr"]]})
+    supplemented._loaded = True
+    supplemented._vocab = {"<pad>": 0, "z": 1, "ɔː": 2}
+    result = supplemented.assess(path, "zorblat")
+    assert result.words[0].pronunciation_variants == ["z ao tr"]
+    assert result.words[0].reason == "A target phoneme is unsupported by the alignment model."

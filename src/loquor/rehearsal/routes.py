@@ -82,7 +82,7 @@ def build_router(
     prefix: str = "/api/rehearsal",
     *,
     get_conn: Callable[[Request], sqlite3.Connection] = _rehearsal_conn,
-    guard: Callable[[], None] | None = None,
+    guard: Callable[..., None] | None = None,
 ) -> APIRouter:
     """The rehearsal routes under `prefix`, on the connection `get_conn` returns. `guard`, when
     given, runs before every route (and before `get_conn`) and refuses by raising an

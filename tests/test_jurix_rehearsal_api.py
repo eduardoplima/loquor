@@ -246,6 +246,8 @@ def test_lint_errors_are_409_until_fixed_and_reloaded(tmp_path: Path, content_di
         r = client.get("/api/jurix/rehearsal/talk/script")
         assert r.status_code == 409 and r.json()["detail"] == LINT_ERRORS
         assert client.post("/api/jurix/rehearsal/talk/sessions", json={}).status_code == 409
+        # past takes stay reachable while the lint is red
+        assert client.get("/api/jurix/rehearsal/talk/sessions").status_code == 200
         terms.write_text(good, "utf-8")
         assert client.get("/api/jurix/rehearsal/talk/script").status_code == 409  # not reloaded
         assert client.get("/api/jurix/content?reload=1").json()["lint_errors"] == []

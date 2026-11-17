@@ -391,6 +391,14 @@ export function initJurix(): JurixViewHandle {
       }
       const blob = await resp.blob();
       if (run !== generation) return;
+      if (phase !== "idle" || selected !== item) {
+        // a take started, or another item was opened, while the model audio was being made
+        if (button.textContent === "Preparing…") {
+          button.disabled = false;
+          button.textContent = "Listen";
+        }
+        return;
+      }
       releaseModelAudio();
       modelUrlObject = URL.createObjectURL(blob);
       const reset = () => {

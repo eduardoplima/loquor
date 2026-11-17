@@ -7,8 +7,9 @@ Nothing here opens `rehearsal.db`, and no run reaches `sessions`, trends or game
 The routes are always mounted; whether a rehearsal is available is checked on every request,
 because `GET /api/jurix/content?reload=1` can change the content while the app runs:
 - `LOQUOR_JURIX_DIR` unset: 404, and no database or directory is created;
-- content with lint errors (a missing or unparseable script is one): 409, as the drills refuse
-  attempts until the lint is clean.
+- content with lint errors (a missing or unparseable script is one): 409 for loading the
+  script and for starting a session, as the drills refuse attempts until the lint is clean;
+  a take in progress and past reports stay reachable.
 
 Like the Portuguese rehearsal, each script is seeded once into its database from the file and
 edited there; later changes to the file reach the drills but not the rehearsal (to reseed,
@@ -100,13 +101,22 @@ def build_rehearsals(
     return routers, conns
 
 
-def _guard(jurix: JurixService, slug: str) -> Callable[[], None]:
-    def guard() -> None:
+def _guard(jurix: JurixService, slug: str) -> Callable[[Request], None]:
+    def guard(request: Request) -> None:
         error = unavailable(jurix, slug)
-        if error is not None:
-            raise error
+        if error is None:
+            return
+        if error.status_code == 409 and not _opens_a_take(request, slug):
+            return  # a take in progress and past reports survive a lint error
+        raise error
 
     return guard
+
+
+def _opens_a_take(request: Request, slug: str) -> bool:
+    """Loading the script or starting a session: what a lint error refuses."""
+    path = request.url.path.removeprefix(f"{PREFIX}/{slug}")
+    return (request.method, path) in {("GET", "/script"), ("POST", "/sessions")}
 
 
 def _conn_getter(

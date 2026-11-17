@@ -148,7 +148,7 @@ def test_model_audio_is_synthesised_once_and_cached(tmp_path: Path, content_dir:
     assert first.status_code == 200 and first.headers["content-type"] == "audio/wav"
     assert first.content == second.content and first.content[:4] == b"RIFF"
     assert tts.calls == [("threshold", "narrator", "en")]
-    assert (tmp_path / "data" / "jurix-speech" / f"{TERM}-fake-tts-fake-en-narrator.wav").exists()
+    assert len(list((tmp_path / "data" / "jurix-speech").glob(f"{TERM}-*.wav"))) == 1
 
 
 def test_model_audio_speaks_the_spoken_form(tmp_path: Path, content_dir: Path) -> None:

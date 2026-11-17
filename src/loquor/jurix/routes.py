@@ -1,7 +1,7 @@
 """HTTP for the JURIX drills. Reads and writes only the JURIX database and its own files."""
 
+import hashlib
 import json
-import re
 import sqlite3
 import subprocess
 import uuid
@@ -53,8 +53,7 @@ def _lint_errors(service: JurixService) -> list[dict[str, Any]]:
     ]
 
 
-def _safe(part: str) -> str:
-    return re.sub(r"[^\w.+-]", "_", part)
+WEAK_WORD_CANDIDATES = 200
 
 
 def _attempt_body(attempt: db.Attempt) -> dict[str, Any]:
@@ -132,7 +131,9 @@ def build_router(
         if reason is not None:
             raise _error(503, "tts_unavailable", reason)
         voice = tts.voice_name(MODEL_VOICE, "en")
-        cached = speech_dir / f"{item.id}-{_safe(tts.engine)}-{_safe(voice)}.wav"
+        # hashed: a fallback engine's name carries its whole unavailability reason
+        key = hashlib.sha1(f"{tts.engine}\x00{voice}".encode()).hexdigest()[:12]
+        cached = speech_dir / f"{item.id}-{key}.wav"
         if not cached.exists():
             try:
                 audio = tts.synthesize(item.spoken, MODEL_VOICE, "en")
@@ -225,7 +226,8 @@ def build_router(
     @router.get("/weak-words")
     def get_weak_words(conn: JurixConn) -> dict[str, Any]:
         results = [AssessmentResult.model_validate_json(raw) for _, raw in db.result_rows(conn)]
-        words = weak_words(results, service.content.items)
+        # more than the panel shows: the client drops function words and one-off words
+        words = weak_words(results, service.content.items, limit=WEAK_WORD_CANDIDATES)
         return {"words": [{"word": w.word, "mean_score": w.mean_score, "n": w.n,
                            "item_ids": w.item_ids} for w in words]}
 

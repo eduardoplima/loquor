@@ -878,14 +878,14 @@ footer > span:first-child {
 @media (max-width: 640px) {
   .site-header {
     height: 82px;
-    gap: 15px;
+    gap: 10px;
   }
   .brand img {
     width: 130px;
     height: auto;
   }
   nav {
-    gap: 17px;
+    gap: 8px;
   }
   nav a {
     font-size: 11px;
@@ -1807,4 +1807,138 @@ body[data-game-phase="narrating"] .game-speaker::before {
   .rehearsal-script-review .script-row {
     grid-template-columns: 1fr;
   }
+}
+
+/* JURIX drills */
+.jurix {
+  max-width: 960px;
+  margin: 24px auto 64px;
+  padding: 0 20px;
+}
+.jurix-header {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  margin-bottom: 8px;
+}
+.jurix-header h1 {
+  margin: 0;
+}
+.jurix-progress {
+  margin-left: auto;
+  color: var(--muted);
+}
+.jurix-status {
+  min-height: 1.6em;
+  color: var(--muted);
+}
+.jurix-status.warn {
+  color: #9c392e;
+}
+.jurix-lists {
+  display: grid;
+  gap: 10px;
+}
+.jurix-list {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+}
+.jurix-list span {
+  color: var(--muted);
+}
+.jurix-weak {
+  margin-top: 28px;
+}
+.jurix-weak-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.jurix-weak-word {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.jurix-listhead {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+}
+.jurix-listhead h2 {
+  margin: 0;
+}
+.jurix-card {
+  margin: 16px 0;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.jurix-card p {
+  margin: 0 0 6px;
+}
+.jurix-position,
+.jurix-attempts,
+.jurix-spoken,
+.jurix-item-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+.jurix-display {
+  font-family: Georgia, serif;
+  font-size: 26px;
+  line-height: 1.35;
+}
+.jurix-actions,
+.jurix-nav-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.jurix-actions button.primary {
+  width: auto;
+  padding: 8px 18px;
+}
+.jurix-result {
+  margin-top: 16px;
+}
+.jurix-score {
+  display: inline-block;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+.jurix-group h3 {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.jurix-group-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.jurix-item {
+  display: inline-flex;
+  gap: 8px;
+  align-items: baseline;
+  text-align: left;
+}
+.jurix-item.is-selected {
+  outline: 2px solid var(--green);
+}
+.jurix-note-box {
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
 }

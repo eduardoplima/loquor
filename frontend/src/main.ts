@@ -33,6 +33,8 @@ import { renderPronunciation, renderSpeaking } from "./speaking";
 import { getTrends, renderTrends } from "./trends";
 import { initGame } from "./game";
 import { initRehearsal } from "./rehearsal";
+import { initJurix } from "./jurix";
+import { parseJurixHash } from "./jurixItems";
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -46,6 +48,9 @@ const languageSelect = el<HTMLSelectElement>("language-select");
 const recorder = new PcmRecorder();
 const game = initGame(() => language);
 const rehearsal = initRehearsal();
+const jurix = initJurix();
+/** The JURIX hash on screen, so a refused departure can put it back. */
+let jurixHash = "#jurix";
 let mode: DrillMode = "read_aloud";
 let language: Language = (localStorage.getItem("loquor-language") as Language) || "en";
 let phase: "idle" | "prep" | "access" | "recording" | "processing" = "idle";
@@ -265,6 +270,7 @@ const MODE_LABELS: Record<Mode, string> = {
 function showDashboard(): void {
   game.hide();
   rehearsal.hide();
+  jurix.hide();
   el("practice").hidden = false;
   el("library").hidden = false;
   el("session-page").hidden = true;
@@ -355,18 +361,37 @@ function handleLocation(): void {
     location.hash = "#rehearsal";
     return;
   }
+  // Leaving JURIX mid-take loses the recording: ask first, and stay if the answer is no.
+  if (jurix.isBusy() && hash !== jurixHash) {
+    if (!confirm("Discard the recording in progress?")) {
+      location.hash = jurixHash;
+      return;
+    }
+    jurix.hide();
+  }
+  const jurixTarget = parseJurixHash(hash);
+  if (jurixTarget) {
+    for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
+    game.hide();
+    rehearsal.hide();
+    jurixHash = hash;
+    jurix.show(jurixTarget);
+    return;
+  }
   // The game is the landing view; the drills live behind #drills (and #practice, #library
   // for existing links and tests).
   const report = hash.match(/^#report=(\d+)$/);
   if (hash === "" || hash === "#" || hash === "#game" || report) {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
     rehearsal.hide();
+    jurix.hide();
     game.show(report ? Number(report[1]) : undefined);
     return;
   }
   if (hash === "#rehearsal-script") {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
     game.hide();
+    jurix.hide();
     rehearsal.show("script");
     return;
   }
@@ -374,6 +399,7 @@ function handleLocation(): void {
   if (hash === "#rehearsal" || rehearsalReport) {
     for (const id of ["practice", "library", "session-page"]) el(id).hidden = true;
     game.hide();
+    jurix.hide();
     rehearsal.show(rehearsalReport ? Number(rehearsalReport[1]) : undefined);
     return;
   }

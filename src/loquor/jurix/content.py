@@ -42,6 +42,8 @@ SCRIPT_FILES: dict[str, str] = {
     "pitch-3": "pitch_3min.md",
     "qa": "qa.md",
 }
+# The scripts with a timed run-through (`loquor.jurix.rehearsal`); qa.md is drilled only.
+REHEARSAL_SLUGS: tuple[str, ...] = ("talk", "pitch-1", "pitch-3")
 MAX_SPOKEN_WORDS = 45  # keeps a clip well under the assessor's 30 s limit
 MIN_SENTENCE_WORDS = 3
 # Scorer phones with no symbol in the pinned CTC vocab (data/pronunciation-models/ctc/vocab.json):

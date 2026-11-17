@@ -15,7 +15,9 @@ LOQUOR_REHEARSAL_FEEDBACK  'claude' (default) asks Claude Code for discourse fee
                            sends the script and transcript text to Anthropic; '' disables it
 LOQUOR_REHEARSAL_MODEL     model for that feedback (default 'opus')
 LOQUOR_JURIX_DIR           directory of the JURIX drill content (see loquor.jurix.content);
-                           unset leaves the JURIX tab without content
+                           unset leaves the JURIX tab without content. Its talk and pitch
+                           scripts get English timed rehearsals (loquor.jurix.rehearsal), whose
+                           feedback follows LOQUOR_REHEARSAL_FEEDBACK and LOQUOR_REHEARSAL_MODEL
 """
 
 import os
@@ -25,6 +27,7 @@ from loquor.app import create_app
 from loquor.game.gm import game_master_from_env
 from loquor.game.tts import synthesizer_from_env
 from loquor.rehearsal.feedback import feedback_from_env
+from loquor.rehearsal.profile import ENGLISH
 
 DATA_DIR = Path(
     os.environ.get("LOQUOR_DATA_DIR", Path(__file__).resolve().parents[2] / "data")
@@ -44,4 +47,5 @@ app = create_app(
     rehearsal_deck=_path_from_env("LOQUOR_REHEARSAL_DECK"),
     rehearsal_feedback=feedback_from_env(os.environ),
     jurix_dir=_path_from_env("LOQUOR_JURIX_DIR"),
+    jurix_rehearsal_feedback=feedback_from_env(os.environ, ENGLISH),
 )

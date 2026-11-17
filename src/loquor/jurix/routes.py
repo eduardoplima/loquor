@@ -17,7 +17,7 @@ from loquor.audio.normalize import normalize_to_analysis_wav
 from loquor.game.tts import SpeechSynthesizer, TTSUnavailable
 from loquor.jurix import db
 from loquor.jurix.assess import assess_item
-from loquor.jurix.content import DrillItem
+from loquor.jurix.content import REHEARSAL_SLUGS, DrillItem
 from loquor.jurix.service import (
     MAX_CLIP_MS,
     MIN_CLIP_MS,
@@ -117,7 +117,9 @@ def build_router(
         scripts = [
             {"slug": slug, "title": script.title,
              "blocks": [{"n": s.n, "title": s.title, "target_s": s.target_s}
-                        for s in script.slides]}
+                        for s in script.slides],
+             # a timed run-through at /api/jurix/rehearsal/<slug> (lint-clean content only)
+             "rehearsal": slug in REHEARSAL_SLUGS}
             for slug, script in loaded.scripts.items()
         ]
         return {"configured": True, "lint_errors": [], "scripts": scripts, "items": items}

@@ -22,6 +22,7 @@ from loquor.game.service import GameService
 from loquor.game.tts import EspeakSynthesizer, SpeechSynthesizer
 from loquor.ingest import ingest_recording
 from loquor.jurix import db as jurix_db
+from loquor.jurix.rehearsal import build_rehearsals as build_jurix_rehearsals
 from loquor.jurix.routes import build_router as build_jurix_router
 from loquor.jurix.service import JurixService
 from loquor.metrics.acoustic import (
@@ -51,6 +52,7 @@ from loquor.models import DrillMode, Interval, Language
 from loquor.pronunciation.models import AssessmentResult, PronunciationAssessor
 from loquor.rehearsal import db as rehearsal_db
 from loquor.rehearsal.feedback import FeedbackProvider, NoFeedback
+from loquor.rehearsal.profile import ENGLISH
 from loquor.rehearsal.routes import build_router as build_rehearsal_router
 from loquor.rehearsal.service import RehearsalService
 from loquor.web import Conn
@@ -188,6 +190,7 @@ def create_app(
     rehearsal_deck: Path | None = None,
     rehearsal_feedback: FeedbackProvider | None = None,
     jurix_dir: Path | None = None,
+    jurix_rehearsal_feedback: FeedbackProvider | None = None,
 ) -> FastAPI:
     data_dir = data_dir.resolve()  # stored wav paths must not depend on server cwd
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -208,6 +211,8 @@ def create_app(
         app.state.db.close()
         app.state.rehearsal_db.close()
         app.state.jurix_db.close()
+        for conn in app.state.jurix_rehearsal_dbs.values():
+            conn.close()
 
     app = FastAPI(title="loquor", lifespan=lifespan)
     app.state.db = db.connect(data_dir / "loquor.db")
@@ -289,14 +294,29 @@ def create_app(
     rehearsal.requeue_unfinished(app.state.rehearsal_db)
     app.include_router(build_rehearsal_router(rehearsal))
 
+    jurix = JurixService(jurix_dir)
     app.include_router(
         build_jurix_router(
-            JurixService(jurix_dir),
+            jurix,
             data_dir,
             get_assessor=lambda: get_pronunciation_assessor("en"),
             get_tts=get_synthesizer,
         )
     )
+    # English run-throughs of the JURIX scripts: their own databases, never rehearsal.db.
+    jurix_rehearsal_routers, app.state.jurix_rehearsal_dbs = build_jurix_rehearsals(
+        jurix,
+        data_dir,
+        get_transcriber=get_transcriber,
+        queue=queue,
+        feedback=(
+            jurix_rehearsal_feedback
+            if jurix_rehearsal_feedback is not None
+            else NoFeedback(ENGLISH)
+        ),
+    )
+    for router in jurix_rehearsal_routers:
+        app.include_router(router)
 
     @app.post("/api/sessions", status_code=201)
     def create_session(body: SessionCreate, conn: Conn) -> dict[str, object]:

@@ -98,7 +98,8 @@ def test_healthy_content_shape_and_order(tmp_path: Path, content_dir: Path) -> N
     slugs = [s["slug"] for s in body["scripts"]]
     assert slugs == ["talk", "pitch-1", "pitch-3", "qa"]
     talk = body["scripts"][0]
-    assert set(talk) == {"slug", "title", "blocks"}
+    assert set(talk) == {"slug", "title", "blocks", "rehearsal"}
+    assert [s["rehearsal"] for s in body["scripts"]] == [True, True, True, False]
     assert talk["blocks"][0] == {"n": 1, "title": "Opening", "target_s": 20}
     first = body["items"][0]
     assert first == {

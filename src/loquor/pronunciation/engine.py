@@ -114,10 +114,21 @@ class LocalPronunciationAssessor:
 
     def assess(self, wav_path: Path, transcript: str) -> AssessmentResult:
         with self._lock, torch.inference_mode():
-            return self._assess(wav_path, transcript)
+            return self._assess(wav_path, transcript, self.extra_lexicon)
 
-    def _assess(self, wav_path: Path, transcript: str) -> AssessmentResult:
-        words = targets(transcript, extra=self.extra_lexicon)
+    def assess_with_lexicon(
+        self, wav_path: Path, transcript: str, extra: Mapping[str, list[list[str]]]
+    ) -> AssessmentResult:
+        """The same assessment with `extra` as the supplemental lexicon for this call only,
+        so one shared assessor serves callers whose pronunciations must not leak into
+        each other's scores."""
+        with self._lock, torch.inference_mode():
+            return self._assess(wav_path, transcript, extra)
+
+    def _assess(
+        self, wav_path: Path, transcript: str, extra: Mapping[str, list[list[str]]] | None
+    ) -> AssessmentResult:
+        words = targets(transcript, extra=extra)
         if not words or len(words) > 150:
             raise ValueError("Use a transcript containing between 1 and 150 words.")
         rows = [WordAssessment(position=i, word=w.word,

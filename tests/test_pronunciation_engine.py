@@ -101,3 +101,15 @@ def test_supplemental_lexicon_lets_an_unknown_word_reach_the_aligner(tmp_path: P
     result = supplemented.assess(path, "zorblat")
     assert result.words[0].pronunciation_variants == ["z ao tr"]
     assert result.words[0].reason == "A target phoneme is unsupported by the alignment model."
+
+
+def test_assess_with_lexicon_applies_the_lexicon_to_that_call_only(tmp_path: Path) -> None:
+    path = write_wav(tmp_path / "audio.wav")
+    assessor = engine.LocalPronunciationAssessor(tmp_path)
+    assessor._loaded = True
+    assessor._vocab = {"<pad>": 0, "z": 1, "ɔː": 2}
+    extra = {"zorblat": [["z", "ao", "tr"]]}
+    pinned = assessor.assess_with_lexicon(path, "zorblat", extra)
+    assert pinned.words[0].pronunciation_variants == ["z ao tr"]
+    plain = assessor.assess(path, "zorblat")
+    assert plain.words[0].pronunciation_variants == []

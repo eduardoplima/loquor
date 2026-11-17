@@ -26,6 +26,7 @@ from loquor.rehearsal.metrics import (
     slide_metrics,
     totals,
 )
+from loquor.rehearsal.profile import PORTUGUESE, RehearsalProfile
 from loquor.rehearsal.script import script_from_json
 from loquor.rehearsal.service import session_final_script
 
@@ -94,6 +95,7 @@ def build_report(
     intervals_of: Callable[[int], list[Interval]],
     threshold_ms: int,
     edits: Sequence[SlideEdit] = (),
+    profile: RehearsalProfile = PORTUGUESE,
 ) -> RehearsalReport:
     before = {s.n: s.text for s in script_from_json(session.script_json).slides}
     script = session_final_script(session, list(edits))
@@ -146,7 +148,14 @@ def build_report(
         slides=slide_reports,
         slides_edited=sum(1 for s in slide_reports if s.edited),
         checkpoints=checkpoint_rows(script, metrics_list),
-        totals=totals(script, metrics_list, threshold_ms, all_words),
+        totals=totals(
+            script,
+            metrics_list,
+            threshold_ms,
+            all_words,
+            crutch_words=profile.crutch_words,
+            crutch_caveat=profile.crutch_caveat,
+        ),
         feedback_status=session.feedback_status,
         feedback=json.loads(session.feedback_json) if session.feedback_json else None,
         feedback_error=session.feedback_error,

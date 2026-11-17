@@ -8,6 +8,7 @@ Aggregates are ratios of sums, never means of per-slide ratios."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from loquor.asr import TranscriptWord
@@ -22,12 +23,14 @@ from loquor.metrics.acoustic import (
     trim_edge_silence,
 )
 from loquor.models import Interval
+from loquor.rehearsal.profile import PORTUGUESE
 from loquor.rehearsal.script import Script, ScriptSlide
 
 SKIPPED_MAX_MS = 2000
 LONG_PAUSE_MS = 2000
-CRUTCH_WORDS = ("né", "tipo", "basicamente", "então", "assim", "ok")
-CRUTCH_CAVEAT = "Contagem estimada: o reconhecedor pode omitir hesitações e muletas."
+# The default (Portuguese) profile's; other languages pass their own to `totals`.
+CRUTCH_WORDS = PORTUGUESE.crutch_words
+CRUTCH_CAVEAT = PORTUGUESE.crutch_caveat
 CALIBRATION_WPM = 120
 _PUNCT = ".,;:!?\"'()[]«»…"
 
@@ -222,8 +225,10 @@ def checkpoint_rows(script: Script, slides: list[SlideMetrics]) -> list[Checkpoi
     return rows
 
 
-def crutch_counts(words: list[str]) -> dict[str, int]:
-    counts = dict.fromkeys(CRUTCH_WORDS, 0)
+def crutch_counts(words: list[str], crutch_words: Sequence[str] = CRUTCH_WORDS) -> dict[str, int]:
+    """Whole-token matches, case and edge punctuation ignored ("[UM]" is "um"). No context:
+    a crutch word that is also an ordinary word counts every time."""
+    counts = dict.fromkeys(crutch_words, 0)
     for w in words:
         key = w.lower().strip(_PUNCT)
         if key in counts:
@@ -232,7 +237,12 @@ def crutch_counts(words: list[str]) -> dict[str, int]:
 
 
 def totals(
-    script: Script, slides: list[SlideMetrics], threshold_ms: int, all_words: list[str]
+    script: Script,
+    slides: list[SlideMetrics],
+    threshold_ms: int,
+    all_words: list[str],
+    crutch_words: Sequence[str] = CRUTCH_WORDS,
+    crutch_caveat: str = CRUTCH_CAVEAT,
 ) -> Totals:
     actual_s = sum(s.actual_s for s in slides)
     # Pooled wpm is a ratio of sums over one population: analysed slides' words over their time.
@@ -252,8 +262,8 @@ def totals(
         wpm_total=words_spoken / (analysed_s / 60) if analysed_s > 0 else None,
         phonation_ratio=speech_ms / (actual_s * 1000) if actual_s > 0 else None,
         pauses=merge_pause_stats([s.pauses for s in slides], sum(s.window_ms for s in slides)),
-        crutch_words=crutch_counts(all_words),
-        crutch_caveat=CRUTCH_CAVEAT,
+        crutch_words=crutch_counts(all_words, crutch_words),
+        crutch_caveat=crutch_caveat,
         speech_rate_nuclei_per_s=nuclei / window_s if window_s > 0 else None,
         mean_run_nuclei=nuclei / runs if runs else None,
         runs=runs,

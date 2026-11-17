@@ -1,7 +1,8 @@
-"""HTTP for the rehearsal. Reads and writes only the rehearsal database."""
+"""HTTP for the rehearsal. Reads and writes only the rehearsal database it is given."""
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -68,26 +69,38 @@ def _http(error: Exception) -> HTTPException:
 _ERRORS = (InvalidText, RehearsalNotFound, RehearsalConflict, UploadTooLarge, ScriptUnavailable)
 
 
-def content_disposition(filename: str) -> str:
+def content_disposition(filename: str, fallback: str = "roteiro.md") -> str:
     """An attachment header any file name survives: headers are latin-1, so the real name
     goes in RFC 5987 `filename*`, and a plain-ASCII fallback in `filename`."""
     plain = filename.isascii() and filename.isprintable() and not set(filename) & {'"', "\\"}
-    fallback = filename if plain else "roteiro.md"
+    fallback = filename if plain else fallback
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
 
 
-def build_router(service: RehearsalService) -> APIRouter:
-    router = APIRouter(prefix="/api/rehearsal")
+def build_router(
+    service: RehearsalService,
+    prefix: str = "/api/rehearsal",
+    *,
+    get_conn: Callable[[Request], sqlite3.Connection] = _rehearsal_conn,
+    guard: Callable[[], None] | None = None,
+) -> APIRouter:
+    """The rehearsal routes under `prefix`, on the connection `get_conn` returns. `guard`, when
+    given, runs before every route (and before `get_conn`) and refuses by raising an
+    HTTPException: a rehearsal that is mounted but not available right now."""
+    router = APIRouter(
+        prefix=prefix, dependencies=[Depends(guard)] if guard is not None else []
+    )
+    Conn = Annotated[sqlite3.Connection, Depends(get_conn)]  # noqa: N806
 
     @router.get("/script")
-    def get_script(conn: RehearsalConn) -> dict[str, Any]:
+    def get_script(conn: Conn) -> dict[str, Any]:
         try:
             return asdict(service.load_script(conn))
         except ScriptUnavailable as error:
             raise _http(error) from error
 
     @router.get("/script/download")
-    def download_script(conn: RehearsalConn) -> PlainTextResponse:
+    def download_script(conn: Conn) -> PlainTextResponse:
         try:
             filename, markdown = service.download(conn)
         except ScriptUnavailable as error:
@@ -95,11 +108,15 @@ def build_router(service: RehearsalService) -> APIRouter:
         return PlainTextResponse(
             markdown,
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": content_disposition(filename)},
+            headers={
+                "Content-Disposition": content_disposition(
+                    filename, service.profile.download_fallback
+                )
+            },
         )
 
     @router.post("/sessions/{session_id}/edits", status_code=201)
-    def edit_slide(session_id: int, body: EditBody, conn: RehearsalConn) -> dict[str, Any]:
+    def edit_slide(session_id: int, body: EditBody, conn: Conn) -> dict[str, Any]:
         try:
             receipt = service.edit_slide(
                 conn, session_id, body.slide_n, body.part, body.elapsed_ms, body.text
@@ -109,7 +126,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return asdict(receipt)
 
     @router.put("/script/slides/{slide_n}")
-    def edit_script_slide(slide_n: int, body: SlideText, conn: RehearsalConn) -> dict[str, Any]:
+    def edit_script_slide(slide_n: int, body: SlideText, conn: Conn) -> dict[str, Any]:
         try:
             receipt = service.edit_script_slide(conn, slide_n, body.text)
         except _ERRORS as error:
@@ -117,7 +134,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return asdict(receipt)
 
     @router.post("/sessions", status_code=201)
-    def start_session(body: SessionStart, conn: RehearsalConn) -> dict[str, Any]:
+    def start_session(body: SessionStart, conn: Conn) -> dict[str, Any]:
         try:
             session_id = service.start(conn, body.pause_threshold_ms)
         except ScriptUnavailable as error:
@@ -129,7 +146,7 @@ def build_router(service: RehearsalService) -> APIRouter:
     @router.post("/sessions/{session_id}/segments", status_code=201)
     def submit_segment(
         session_id: int,
-        conn: RehearsalConn,
+        conn: Conn,
         audio: Annotated[UploadFile, File()],
         capture_meta: Annotated[str, Form()],
         segment_meta: Annotated[str, Form()],
@@ -167,7 +184,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         }
 
     @router.post("/sessions/{session_id}/segments/{segment_id}/reanalyze")
-    def reanalyze_segment(session_id: int, segment_id: int, conn: RehearsalConn) -> dict[str, Any]:
+    def reanalyze_segment(session_id: int, segment_id: int, conn: Conn) -> dict[str, Any]:
         try:
             service.reanalyze_segment(conn, session_id, segment_id)
         except _ERRORS as error:
@@ -175,7 +192,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return {"segment_id": segment_id, "analysis_status": "pending"}
 
     @router.get("/sessions/{session_id}/segments/{segment_id}/audio")
-    def segment_audio(session_id: int, segment_id: int, conn: RehearsalConn) -> FileResponse:
+    def segment_audio(session_id: int, segment_id: int, conn: Conn) -> FileResponse:
         try:
             path = service.segment_audio(conn, session_id, segment_id)
         except _ERRORS as error:
@@ -183,7 +200,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return FileResponse(path, media_type="audio/wav")
 
     @router.post("/sessions/{session_id}/finish")
-    def finish(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+    def finish(session_id: int, conn: Conn) -> dict[str, Any]:
         try:
             service.finish(conn, session_id)
         except _ERRORS as error:
@@ -191,7 +208,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return {"id": session_id, "status": "finished"}
 
     @router.post("/sessions/{session_id}/abandon")
-    def abandon(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+    def abandon(session_id: int, conn: Conn) -> dict[str, Any]:
         try:
             service.abandon(conn, session_id)
         except _ERRORS as error:
@@ -199,7 +216,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return {"id": session_id, "status": "abandoned"}
 
     @router.post("/sessions/{session_id}/feedback/retry")
-    def retry_feedback(session_id: int, conn: RehearsalConn) -> dict[str, Any]:
+    def retry_feedback(session_id: int, conn: Conn) -> dict[str, Any]:
         try:
             service.retry_feedback(conn, session_id)
         except _ERRORS as error:
@@ -207,7 +224,7 @@ def build_router(service: RehearsalService) -> APIRouter:
         return {"id": session_id, "feedback_status": "pending"}
 
     @router.get("/sessions")
-    def list_sessions(conn: RehearsalConn) -> list[dict[str, Any]]:
+    def list_sessions(conn: Conn) -> list[dict[str, Any]]:
         return [
             session_summary(s, db.list_segments(conn, s.id)) for s in db.list_sessions(conn)
         ]
@@ -215,7 +232,7 @@ def build_router(service: RehearsalService) -> APIRouter:
     @router.get("/sessions/{session_id}/report")
     def get_report(
         session_id: int,
-        conn: RehearsalConn,
+        conn: Conn,
         threshold_ms: Annotated[int | None, Query(ge=1)] = None,
     ) -> dict[str, Any]:
         session = db.get_session(conn, session_id)
@@ -227,6 +244,7 @@ def build_router(service: RehearsalService) -> APIRouter:
             lambda segment_id: db.get_intervals(conn, segment_id),
             threshold_ms if threshold_ms is not None else session.pause_threshold_ms,
             db.list_edits(conn, session_id),
+            service.profile,
         )
         return report_json(report)
 

@@ -31,6 +31,7 @@ from loquor.rehearsal.feedback import (
     build_feedback_request,
     feedback_to_json,
 )
+from loquor.rehearsal.profile import PORTUGUESE, RehearsalProfile
 from loquor.rehearsal.script import (
     Script,
     ScriptError,
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 MIN_SPEECH_MS = 100
-LANGUAGE = "pt"
+LANGUAGE = PORTUGUESE.language  # the default profile's
 
 
 class RehearsalNotFound(Exception):
@@ -65,7 +66,7 @@ class SegmentDuplicate(RehearsalConflict):
     """This (slide, part) is already stored: a resend after a lost response."""
 
 
-DUPLICATE_SEGMENT = "segmento já recebido"
+DUPLICATE_SEGMENT = PORTUGUESE.messages.duplicate_segment
 
 
 class ScriptUnavailable(Exception):
@@ -76,8 +77,8 @@ class InvalidText(Exception):
     """A slide text typed in the app that the script cannot hold. User-facing."""
 
 
-SAME_TEXT = "texto igual ao atual"
-TAKE_IN_PROGRESS = "Há um ensaio em andamento."
+SAME_TEXT = PORTUGUESE.messages.same_text
+TAKE_IN_PROGRESS = PORTUGUESE.messages.take_in_progress
 # A full talk is 35 min: a take still "recording" after 3 h is a tab that died.
 TAKE_WINDOW = timedelta(hours=3)
 
@@ -118,7 +119,11 @@ class RehearsalService:
         get_transcriber: Callable[[], Transcriber],
         queue: AnalysisQueue,
         feedback: FeedbackProvider,
+        profile: RehearsalProfile = PORTUGUESE,
     ) -> None:
+        """`feedback` speaks for itself: give it the same profile (`feedback_from_env`)."""
+        self.profile = profile
+        self.messages = profile.messages
         self.db_path = db_path
         self.recordings_dir = recordings_dir
         # Path identity is the resolved path: a moved or renamed file is a new working copy.
@@ -131,7 +136,7 @@ class RehearsalService:
         """The stored working copy of the configured script, seeded from the file the first
         time. Once seeded the file is never opened again."""
         if self.script_path is None:
-            raise ScriptUnavailable("Nenhum roteiro configurado (LOQUOR_REHEARSAL_SCRIPT).")
+            raise ScriptUnavailable(self.messages.no_script)
         source = str(self.script_path)
         working = db.get_working_script(conn, source)
         if working is not None:
@@ -140,9 +145,9 @@ class RehearsalService:
             markdown = self.script_path.read_text(encoding="utf-8")
             parse_script(markdown)
         except OSError as error:
-            raise ScriptUnavailable(f"Não foi possível ler o roteiro: {error}") from error
+            raise ScriptUnavailable(self.messages.unreadable_script.format(error=error)) from error
         except (ScriptError, UnicodeDecodeError) as error:
-            raise ScriptUnavailable(f"Roteiro inválido: {error}") from error
+            raise ScriptUnavailable(self.messages.invalid_script.format(error=error)) from error
         # A concurrent request may have seeded it first: theirs is the same file.
         with contextlib.suppress(sqlite3.IntegrityError):
             db.create_working_script(conn, source, markdown)
@@ -157,8 +162,11 @@ class RehearsalService:
         try:
             script = apply_texts(parse_script(working.markdown), db.latest_texts(conn, working.id))
         except ScriptError as error:
-            raise ScriptUnavailable(f"Roteiro vivo inconsistente: {error}") from error
+            raise self._inconsistent(error) from error
         return working.id, script
+
+    def _inconsistent(self, error: ScriptError) -> ScriptUnavailable:
+        return ScriptUnavailable(self.messages.inconsistent_script.format(error=error))
 
     def load_script(self, conn: sqlite3.Connection) -> Script:
         return self.working_copy(conn)[1]
@@ -169,7 +177,7 @@ class RehearsalService:
         try:
             markdown = render_script(working.markdown, db.latest_texts(conn, working.id))
         except ScriptError as error:
-            raise ScriptUnavailable(f"Roteiro vivo inconsistente: {error}") from error
+            raise self._inconsistent(error) from error
         return Path(working.source_path).name, markdown
 
     def start(self, conn: sqlite3.Connection, pause_threshold_ms: int) -> int:
@@ -179,7 +187,7 @@ class RehearsalService:
             pause_threshold_ms=pause_threshold_ms,
             script_json=script_to_json(script),
             script_path=str(self.script_path),
-            language=LANGUAGE,
+            language=self.profile.language,
             script_id=script_id,
         )
 
@@ -196,13 +204,13 @@ class RehearsalService:
         from now on, and the working copy's for every later take."""
         session = self._session(conn, session_id)
         if session.status != "recording":
-            raise RehearsalConflict("A sessão não está gravando.")
+            raise RehearsalConflict(self.messages.not_recording)
         final = session_final_script(session, db.list_edits(conn, session_id))
         slide = next((s for s in final.slides if s.n == slide_n), None)
         if slide is None:
-            raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
+            raise RehearsalConflict(self.messages.slide_outside_script.format(n=slide_n))
         if session.script_id is None:
-            raise RehearsalConflict("Sessão sem roteiro vivo.")
+            raise RehearsalConflict(self.messages.no_living_script)
         return self._record_edit(
             conn,
             script_id=session.script_id,
@@ -219,11 +227,11 @@ class RehearsalService:
         to no session: the next take snapshots it, and no report lists it as an edit."""
         since = (datetime.now() - TAKE_WINDOW).isoformat(timespec="seconds")
         if db.any_session_recording(conn, since):
-            raise RehearsalConflict(TAKE_IN_PROGRESS)
+            raise RehearsalConflict(self.messages.take_in_progress)
         script_id, script = self.working_copy(conn)
         slide = next((s for s in script.slides if s.n == slide_n), None)
         if slide is None:
-            raise RehearsalNotFound(f"Slide {slide_n} fora do roteiro.")
+            raise RehearsalNotFound(self.messages.slide_outside_script.format(n=slide_n))
         return self._record_edit(
             conn,
             script_id=script_id,
@@ -251,11 +259,11 @@ class RehearsalService:
         try:
             text = normalize_text(text)
         except ScriptError as error:
-            raise InvalidText(f"Texto inválido: {error}.") from error
+            raise InvalidText(self.messages.invalid_text.format(error=error)) from error
         if not text:
-            raise InvalidText("O texto não pode ficar vazio.")
+            raise InvalidText(self.messages.empty_text)
         if text == current_text:
-            raise RehearsalConflict(SAME_TEXT)
+            raise RehearsalConflict(self.messages.same_text)
         edit_id = db.insert_edit(
             conn,
             script_id=script_id,
@@ -290,15 +298,15 @@ class RehearsalService:
         with SegmentDuplicate before anything is written."""
         session = self._session(conn, session_id)
         if session.status != "recording":
-            raise RehearsalConflict("A sessão não está gravando.")
+            raise RehearsalConflict(self.messages.not_recording)
         if not 1 <= slide_n <= len(script_from_json(session.script_json).slides):
-            raise RehearsalConflict(f"Slide {slide_n} fora do roteiro.")
+            raise RehearsalConflict(self.messages.slide_outside_script.format(n=slide_n))
         if part < 1:
-            raise RehearsalConflict(f"Parte {part} inválida.")
+            raise RehearsalConflict(self.messages.invalid_part.format(part=part))
         if len(audio) > MAX_UPLOAD_BYTES:
-            raise UploadTooLarge(f"Áudio acima de {MAX_UPLOAD_BYTES} bytes.")
+            raise UploadTooLarge(self.messages.upload_too_large.format(limit=MAX_UPLOAD_BYTES))
         if db.segment_exists(conn, session_id, slide_n, part):
-            raise SegmentDuplicate(DUPLICATE_SEGMENT)
+            raise SegmentDuplicate(self.messages.duplicate_segment)
 
         verification = verify_capture_settings(capture_settings)
         stem = uuid.uuid4().hex
@@ -329,7 +337,7 @@ class RehearsalService:
             # A concurrent resend of the same part got in first: keep its row, drop our files.
             raw_path.unlink(missing_ok=True)
             norm.path.unlink(missing_ok=True)
-            raise SegmentDuplicate(DUPLICATE_SEGMENT) from error
+            raise SegmentDuplicate(self.messages.duplicate_segment) from error
         self._enqueue_analysis(segment_id)
         return SegmentReceipt(segment_id, slide_n, part, norm.duration_ms, verification)
 
@@ -356,7 +364,7 @@ class RehearsalService:
                     raise ValueError("segment has no intervals")
                 speech_ms = sum(i.end_ms - i.start_ms for i in intervals if i.kind == "speech")
                 words = (
-                    transcribe_words(self.get_transcriber(), wav, LANGUAGE)
+                    transcribe_words(self.get_transcriber(), wav, self.profile.language)
                     if speech_ms >= MIN_SPEECH_MS
                     else []
                 )
@@ -388,7 +396,7 @@ class RehearsalService:
         if segment is None or segment.session_id != session_id:
             raise RehearsalNotFound(f"segment {segment_id} in session {session_id}")
         if segment.analysis_status != "failed":
-            raise RehearsalConflict("Só um trecho cuja análise falhou pode ser reprocessado.")
+            raise RehearsalConflict(self.messages.reanalyze_not_failed)
         db.set_segment_analysis(conn, segment_id, "pending")
         self._enqueue_analysis(segment_id)
 
@@ -399,13 +407,15 @@ class RehearsalService:
             raise RehearsalNotFound(f"segment {segment_id} in session {session_id}")
         path = Path(segment.raw_wav_path)
         if not path.is_file():
-            raise RehearsalNotFound(f"Áudio do trecho {segment_id} não encontrado.")
+            raise RehearsalNotFound(
+                self.messages.segment_audio_missing.format(segment_id=segment_id)
+            )
         return path
 
     def finish(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)
         if session.status != "recording":
-            raise RehearsalConflict("A sessão não está gravando.")
+            raise RehearsalConflict(self.messages.not_recording)
         # Asked before the transaction: the check may run `claude auth status`.
         check = getattr(self.feedback, "unavailable_reason", None)
         reason: str | None = check() if callable(check) else None
@@ -423,7 +433,7 @@ class RehearsalService:
     def abandon(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)
         if session.status != "recording":
-            raise RehearsalConflict("A sessão não está gravando.")
+            raise RehearsalConflict(self.messages.not_recording)
         db.set_session_status(conn, session_id, "abandoned")
 
     def retry_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:
@@ -432,7 +442,7 @@ class RehearsalService:
             "failed",
             "unavailable",
         ):
-            raise RehearsalConflict("O parecer não está em estado de nova tentativa.")
+            raise RehearsalConflict(self.messages.feedback_not_retryable)
         self._queue_feedback(conn, session_id)
 
     def _queue_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:

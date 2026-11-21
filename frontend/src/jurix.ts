@@ -51,7 +51,7 @@ export interface JurixViewHandle {
   isBusy(): boolean;
 }
 
-type Phase = "idle" | "opening" | "recording" | "processing";
+type Phase = "idle" | "opening" | "recording" | "paused" | "processing";
 
 const SOURCE_FALLBACK_TITLE: Record<string, string> = {
   talk: "Talk",
@@ -99,7 +99,8 @@ export function initJurix(): JurixViewHandle {
   const rehearsals = new Map<string, { root: HTMLElement; view: RehearsalViewHandle }>();
   let activeRehearsal: { root: HTMLElement; view: RehearsalViewHandle } | null = null;
 
-  const drillBusy = () => phase === "recording" || phase === "processing";
+  const taking = () => phase === "recording" || phase === "paused";
+  const drillBusy = () => taking() || phase === "processing";
   const busy = () => drillBusy() || (activeRehearsal?.view.isBusy() ?? false);
 
   function say(text: string, warn = false): void {
@@ -255,6 +256,8 @@ export function initJurix(): JurixViewHandle {
         <div class="jurix-actions">
           <button type="button" id="jurix-listen">Listen</button>
           <button type="button" id="jurix-record" class="primary">Record</button>
+          <button type="button" id="jurix-pause" disabled>Pause</button>
+          <button type="button" id="jurix-restart" disabled>Start over</button>
           <button type="button" id="jurix-last" hidden>Show last attempt</button>
         </div>
         <div class="jurix-nav-buttons">
@@ -273,6 +276,8 @@ export function initJurix(): JurixViewHandle {
     }
     el("jurix-listen").addEventListener("click", () => void listen());
     el("jurix-record").addEventListener("click", () => void toggleRecording());
+    el("jurix-pause").addEventListener("click", togglePause);
+    el("jurix-restart").addEventListener("click", () => void restartRecording());
     el("jurix-last").addEventListener("click", () => void showLastAttempt());
     el("jurix-prev").addEventListener("click", () => step(-1));
     el("jurix-next").addEventListener("click", () => step(1));
@@ -359,10 +364,15 @@ export function initJurix(): JurixViewHandle {
       el<HTMLButtonElement>("jurix-next").disabled = index >= listItems.length - 1;
     }
     recordBtn.disabled = phase === "opening" || phase === "processing";
-    recordBtn.textContent =
-      phase === "recording" ? "Stop" : phase === "processing" ? "Scoring…" : "Record";
+    recordBtn.textContent = taking() ? "Stop" : phase === "processing" ? "Scoring…" : "Record";
     recordBtn.classList.toggle("recording", phase === "recording");
-    recordBtn.setAttribute("aria-pressed", String(phase === "recording"));
+    recordBtn.setAttribute("aria-pressed", String(taking()));
+    // Always on screen, usable only during a take.
+    const pauseBtn = el<HTMLButtonElement>("jurix-pause");
+    pauseBtn.disabled = !taking();
+    pauseBtn.textContent = phase === "paused" ? "Resume" : "Pause";
+    pauseBtn.setAttribute("aria-pressed", String(phase === "paused"));
+    el<HTMLButtonElement>("jurix-restart").disabled = !taking();
   }
 
   // --- listen ------------------------------------------------------------------------------
@@ -420,7 +430,7 @@ export function initJurix(): JurixViewHandle {
   // --- record and score --------------------------------------------------------------------
 
   async function toggleRecording(): Promise<void> {
-    if (phase === "recording") return void finishRecording();
+    if (taking()) return void finishRecording();
     if (phase !== "idle" || !selected) return;
     const run = generation;
     stopPlayback();
@@ -461,6 +471,49 @@ export function initJurix(): JurixViewHandle {
     phase = "recording";
     el("jurix-result").replaceChildren();
     say("Recording. Say the item, then press Stop.");
+    setControls();
+  }
+
+  /** Holds the take: nothing is kept while paused, and Resume continues the same take. */
+  function togglePause(): void {
+    if (phase === "recording") {
+      recorder.pause();
+      phase = "paused";
+      say("Paused. Resume to continue the take, Stop to score it, or Start over.");
+    } else if (phase === "paused") {
+      recorder.resume();
+      phase = "recording";
+      say("Recording. Say the item, then press Stop.");
+    } else return;
+    setControls();
+  }
+
+  /** Throws the running take away (nothing is uploaded) and records again on the same mic. */
+  async function restartRecording(): Promise<void> {
+    const captured = mic;
+    if (!taking() || !captured) return;
+    const run = generation;
+    phase = "opening";
+    setControls();
+    try {
+      await recorder.cancel();
+      await recorder.start(captured.stream);
+    } catch {
+      closeMic(captured);
+      mic = null;
+      phase = "idle";
+      setControls();
+      if (run === generation) say("The recorder could not start.", true);
+      return;
+    }
+    if (run !== generation) {
+      // the view moved on meanwhile and already released the mic it knew about
+      closeMic(captured);
+      void recorder.cancel();
+      return;
+    }
+    phase = "recording";
+    say("Take discarded. Recording again. Say the item, then press Stop.");
     setControls();
   }
 

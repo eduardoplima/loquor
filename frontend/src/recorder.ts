@@ -4,10 +4,12 @@ import { encodeWav } from "./wav";
 export class PcmRecorder {
   private context: AudioContext | null = null;
   private chunks: Float32Array[] = [];
+  private paused = false;
   protected sampleRate = 48000;
 
   async start(stream: MediaStream): Promise<void> {
     this.chunks = [];
+    this.paused = false;
     this.context = new AudioContext();
     this.sampleRate = this.context.sampleRate;
     await this.context.audioWorklet.addModule("/pcm-worklet.js");
@@ -20,7 +22,17 @@ export class PcmRecorder {
   }
 
   protected pushChunk(chunk: Float32Array): void {
-    this.chunks.push(chunk);
+    if (!this.paused) this.chunks.push(chunk);
+  }
+
+  /** Stops keeping audio, with the microphone still open; resume() takes up where it left,
+   * so the take has no gap for the time spent paused. */
+  pause(): void {
+    this.paused = true;
+  }
+
+  resume(): void {
+    this.paused = false;
   }
 
   protected started(): boolean {
@@ -32,6 +44,7 @@ export class PcmRecorder {
       await this.context.close();
     this.context = null;
     this.chunks = [];
+    this.paused = false;
   }
 
   /** Encodes what has been captured since start()/the last cut() and keeps recording. */
@@ -45,6 +58,7 @@ export class PcmRecorder {
     const blob = this.encodeChunks();
     await this.context.close();
     this.context = null;
+    this.paused = false;
     return blob;
   }
 

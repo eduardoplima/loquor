@@ -206,6 +206,73 @@ test("a recording over 30 seconds shows a friendly message", async ({ page }) =>
   await expect(page.locator("#jurix-result .pronunciation-word")).toHaveCount(0);
 });
 
+test("start over discards the take and records again without uploading", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#jurix-terms");
+  await expect(page.locator("#jurix-display")).toHaveText("BERTimbau");
+  // always on screen, usable only during a take
+  await expect(page.locator("#jurix-restart")).toBeVisible();
+  await expect(page.locator("#jurix-restart")).toBeDisabled();
+  await page.locator("#jurix-record").click();
+  await expect(page.locator("#jurix-record")).toHaveText("Stop");
+  await expect(page.locator("#jurix-restart")).toBeEnabled();
+
+  await page.locator("#jurix-restart").click();
+  await expect(page.locator("#jurix-status")).toContainText("Take discarded");
+  await expect(page.locator("#jurix-record")).toHaveText("Stop");
+  expect(seen.attempts).toEqual([]);
+
+  await page.waitForTimeout(300);
+  await page.locator("#jurix-record").click();
+  await expect(page.locator(".jurix-score")).toContainText("Score");
+  expect(seen.attempts).toHaveLength(1); // only the second take was sent
+  await expect(page.locator("#jurix-restart")).toBeDisabled();
+});
+
+test("pause holds the take, resume continues it, and stop while paused scores it", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#jurix-terms");
+  await expect(page.locator("#jurix-display")).toHaveText("BERTimbau");
+  const pause = page.locator("#jurix-pause");
+  await expect(pause).toBeVisible();
+  await expect(pause).toBeDisabled();
+  await expect(pause).toHaveText("Pause");
+
+  await page.locator("#jurix-record").click();
+  await expect(pause).toBeEnabled();
+  await pause.click();
+  await expect(pause).toHaveText("Resume");
+  await expect(page.locator("#jurix-status")).toContainText("Paused");
+  await expect(page.locator("#jurix-record")).toHaveText("Stop");
+  await expect(page.locator("#jurix-restart")).toBeEnabled();
+  await expect(page.locator("#jurix-next")).toBeDisabled(); // still a take: no moving away
+  expect(seen.attempts).toEqual([]);
+
+  await pause.click();
+  await expect(pause).toHaveText("Pause");
+  await expect(page.locator("#jurix-status")).toContainText("Recording");
+  await page.waitForTimeout(300);
+  await pause.click();
+  await page.locator("#jurix-record").click(); // stop while paused
+  await expect(page.locator(".jurix-score")).toContainText("Score");
+  expect(seen.attempts).toHaveLength(1);
+  await expect(pause).toBeDisabled();
+  await expect(pause).toHaveText("Pause");
+});
+
+test("start over from a pause records afresh", async ({ page }) => {
+  const seen = await mock(page);
+  await page.goto("/#jurix-terms");
+  await page.locator("#jurix-record").click();
+  await expect(page.locator("#jurix-pause")).toBeEnabled();
+  await page.locator("#jurix-pause").click();
+  await page.locator("#jurix-restart").click();
+  await expect(page.locator("#jurix-status")).toContainText("Take discarded");
+  await expect(page.locator("#jurix-pause")).toHaveText("Pause");
+  await expect(page.locator("#jurix-record")).toHaveText("Stop");
+  expect(seen.attempts).toEqual([]);
+});
+
 test("a missing model voice shows a friendly message", async ({ page }) => {
   await mock(page);
   await page.goto("/#jurix-numbers");

@@ -8,6 +8,7 @@ import {
   renderRehearsalReport,
   sessionRowHtml,
   slidesHtml,
+  slideTakeHtml,
   totalsHtml,
 } from "./rehearsalReport";
 
@@ -363,5 +364,33 @@ describe("renderRehearsalReport", () => {
     buttons[0].handler?.();
     expect(asked).toEqual([23, 21]);
     expect(buttons.every((b) => b.disabled)).toBe(true);
+  });
+});
+
+describe("single-slide takes", () => {
+  it("offers feedback on demand instead of saying it is off", () => {
+    const h = feedbackHtml(report({ slide_n: 3 }));
+    expect(h).toContain('id="rehearsal-feedback-retry"');
+    expect(h).toContain("Pedir parecer");
+    expect(h).not.toContain("Parecer desativado.");
+    // a whole run with feedback off is unchanged
+    expect(feedbackHtml(report({ slide_n: null }))).not.toContain("rehearsal-feedback-retry");
+  });
+  it("heads the report with the slide and a record-again button", () => {
+    const h = slideTakeHtml(report({ slide_n: 3 }));
+    expect(h).toContain("S3");
+    expect(h).toContain('class="rehearsal-record-again primary"');
+    expect(h).toContain("Gravar o S3 de novo");
+    expect(slideTakeHtml(report())).toBe("");
+  });
+  it("labels the take in the sessions list, never as n of total slides", () => {
+    const row = {
+      id: 8, started_at: "2026-11-09T21:05:00", finished_at: null, status: "finished" as const,
+      total_actual_s: 50, total_target_s: 60, slides_recorded: 1, slide_n: 3,
+    };
+    const h = sessionRowHtml(row, 35);
+    expect(h).toContain("só S3");
+    expect(h).not.toContain("1/35");
+    expect(h).toContain("0:50 de 1:00");
   });
 });

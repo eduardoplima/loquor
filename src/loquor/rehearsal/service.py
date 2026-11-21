@@ -37,6 +37,7 @@ from loquor.rehearsal.script import (
     ScriptError,
     apply_texts,
     normalize_text,
+    only_slide,
     parse_script,
     render_script,
     script_from_json,
@@ -98,6 +99,13 @@ def session_final_script(session: db.RehearsalSession, edits: list[db.SlideEdit]
     return apply_texts(
         script_from_json(session.script_json), {e.slide_n: e.after_text for e in ordered}
     )
+
+
+def session_scope_script(session: db.RehearsalSession, edits: list[db.SlideEdit]) -> Script:
+    """What the take is measured against: the final script, cut down to the one slide when
+    the take is a single-slide one."""
+    script = session_final_script(session, edits)
+    return script if session.slide_n is None else only_slide(script, session.slide_n)
 
 
 @dataclass(frozen=True)
@@ -180,8 +188,13 @@ class RehearsalService:
             raise self._inconsistent(error) from error
         return Path(working.source_path).name, markdown
 
-    def start(self, conn: sqlite3.Connection, pause_threshold_ms: int) -> int:
+    def start(
+        self, conn: sqlite3.Connection, pause_threshold_ms: int, slide_n: int | None = None
+    ) -> int:
+        """A run of the whole script, or with `slide_n` a take of that slide alone."""
         script_id, script = self.working_copy(conn)
+        if slide_n is not None and slide_n not in {s.n for s in script.slides}:
+            raise RehearsalConflict(self.messages.slide_outside_script.format(n=slide_n))
         return db.create_session(
             conn,
             pause_threshold_ms=pause_threshold_ms,
@@ -189,6 +202,7 @@ class RehearsalService:
             script_path=str(self.script_path),
             language=self.profile.language,
             script_id=script_id,
+            slide_n=slide_n,
         )
 
     def edit_slide(
@@ -300,6 +314,8 @@ class RehearsalService:
         if session.status != "recording":
             raise RehearsalConflict(self.messages.not_recording)
         if not 1 <= slide_n <= len(script_from_json(session.script_json).slides):
+            raise RehearsalConflict(self.messages.slide_outside_script.format(n=slide_n))
+        if session.slide_n is not None and slide_n != session.slide_n:
             raise RehearsalConflict(self.messages.slide_outside_script.format(n=slide_n))
         if part < 1:
             raise RehearsalConflict(self.messages.invalid_part.format(part=part))
@@ -416,6 +432,10 @@ class RehearsalService:
         session = self._session(conn, session_id)
         if session.status != "recording":
             raise RehearsalConflict(self.messages.not_recording)
+        if session.slide_n is not None:
+            # A single-slide take is repeated quickly: its feedback is asked for on demand.
+            db.set_session_status(conn, session_id, "finished")
+            return
         # Asked before the transaction: the check may run `claude auth status`.
         check = getattr(self.feedback, "unavailable_reason", None)
         reason: str | None = check() if callable(check) else None
@@ -438,10 +458,10 @@ class RehearsalService:
 
     def retry_feedback(self, conn: sqlite3.Connection, session_id: int) -> None:
         session = self._session(conn, session_id)
-        if session.status != "finished" or session.feedback_status not in (
-            "failed",
-            "unavailable",
-        ):
+        retryable = ["failed", "unavailable"]
+        if session.slide_n is not None:
+            retryable.append("none")  # a single-slide take: the first request, on demand
+        if session.status != "finished" or session.feedback_status not in retryable:
             raise RehearsalConflict(self.messages.feedback_not_retryable)
         self._queue_feedback(conn, session_id)
 
@@ -467,7 +487,7 @@ class RehearsalService:
             try:
                 edits = db.list_edits(conn, session_id)
                 request = build_feedback_request(
-                    session_final_script(session, edits),
+                    session_scope_script(session, edits),
                     db.list_segments(conn, session_id),
                     {e.slide_n for e in edits},
                 )

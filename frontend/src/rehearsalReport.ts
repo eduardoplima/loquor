@@ -166,6 +166,10 @@ export function feedbackHtml(report: RehearsalReport, ctx: RehearsalContext = PT
       return `${head}<p class="caveat">${escapeHtml(report.feedback_error ?? t.feedbackUnavailable)}</p>
         <button id="rehearsal-feedback-retry" type="button">${t.feedbackRetry}</button>`;
     case "none":
+      // A single-slide take never asks by itself: the button makes the first request.
+      if (report.slide_n != null && report.status === "finished")
+        return `${head}<p class="muted">${t.feedbackOnDemand}</p>
+        <button id="rehearsal-feedback-retry" type="button">${t.feedbackRequest}</button>`;
       return `${head}<p class="muted">${t.feedbackOff}</p>`;
     case "done": {
       const f = report.feedback;
@@ -184,6 +188,15 @@ export function feedbackHtml(report: RehearsalReport, ctx: RehearsalContext = PT
         <h4>${t.suggestions}</h4>${list(f.overall.suggestions)}${slides}`;
     }
   }
+}
+
+/** Heads the report of a single-slide take: which slide, and the way straight back into it. */
+export function slideTakeHtml(report: RehearsalReport, ctx: RehearsalContext = PT_CONTEXT): string {
+  const n = report.slide_n;
+  if (n == null) return "";
+  const t = ctx.text;
+  return `<p class="rehearsal-slide-take"><strong>${t.slideTake(n)}</strong>
+    <button class="rehearsal-record-again primary" type="button" data-slide="${n}">${t.recordAgain(n)}</button></p>`;
 }
 
 /** The take's player, between the totals and the checkpoints. */
@@ -221,14 +234,25 @@ function mountPlayer(
 export function renderRehearsalReport(
   container: HTMLElement,
   report: RehearsalReport,
-  actions: { retryFeedback: () => void; reanalyze: (segmentId: number) => void },
+  actions: {
+    retryFeedback: () => void;
+    reanalyze: (segmentId: number) => void;
+    /** Starts a new take of the slide of a single-slide report. */
+    recordAgain?: (slideN: number) => void;
+  },
   ctx: RehearsalContext = PT_CONTEXT,
 ): void {
   const previous = players.get(container);
   const kept = previous?.sessionId === report.session_id ? previous : undefined;
   if (previous && !kept) previous.player.dispose();
   kept?.node.remove(); // out of the way of innerHTML, put back below as it was
+  // A re-render (the report polls) must not take the focus from the record-again button.
+  const single = report.slide_n != null;
+  const againFocused =
+    single && container.querySelector(".rehearsal-record-again") === document.activeElement;
+  const firstRender = container.childElementCount === 0;
   container.innerHTML = [
+    slideTakeHtml(report, ctx),
     totalsHtml(report, ctx),
     playerSlot(ctx),
     checkpointsHtml(report, ctx),
@@ -239,6 +263,12 @@ export function renderRehearsalReport(
   if (player) {
     for (const button of container.querySelectorAll<HTMLButtonElement>(".rehearsal-play-slide"))
       button.addEventListener("click", () => player.playSlide(Number(button.dataset.slide)));
+  }
+  const again = single ? container.querySelector<HTMLButtonElement>(".rehearsal-record-again") : null;
+  if (again) {
+    again.addEventListener("click", () => actions.recordAgain?.(Number(again.dataset.slide)));
+    // Focused from the start, so Enter or Space goes straight into the next take.
+    if (firstRender || againFocused) again.focus();
   }
   container.querySelector("#rehearsal-feedback-retry")?.addEventListener("click", actions.retryFeedback);
   for (const button of container.querySelectorAll<HTMLButtonElement>(".rehearsal-reanalyze")) {
@@ -264,12 +294,13 @@ export function sessionRowHtml(
 ): string {
   const t = ctx.text;
   const slides = totalSlides === null ? `${r.slides_recorded}` : `${r.slides_recorded}/${totalSlides}`;
-  const label = t.sessionRow(
-    t.shortDate(new Date(r.started_at)),
-    t.status[r.status],
-    slides,
-    formatClock(r.total_actual_s),
-    formatClock(r.total_target_s),
-  );
+  const when = t.shortDate(new Date(r.started_at));
+  const actual = formatClock(r.total_actual_s);
+  const target = formatClock(r.total_target_s);
+  // A single-slide take is not a part of a whole run: it never reads as "1 of N slides".
+  const label =
+    r.slide_n != null
+      ? t.sessionRowSlide(when, t.status[r.status], r.slide_n, actual, target)
+      : t.sessionRow(when, t.status[r.status], slides, actual, target);
   return `<li><a href="${ctx.hashes.report(r.id)}">${label}</a></li>`;
 }

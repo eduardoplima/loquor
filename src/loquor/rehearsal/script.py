@@ -139,6 +139,15 @@ def parse_script(text: str) -> Script:
     return Script(title, slides, checkpoints, sum(s.target_s for s in slides))
 
 
+def only_slide(script: Script, n: int) -> Script:
+    """The script cut down to slide `n`, for a single-slide take: its own target time and no
+    checkpoints, since a checkpoint is a clock reading within a whole run."""
+    slide = next((s for s in script.slides if s.n == n), None)
+    if slide is None:
+        raise ScriptError(f"slide inexistente no roteiro: S{n}")
+    return replace(script, slides=[slide], checkpoints=[], total_target_s=slide.target_s)
+
+
 def _validate(slides: list[ScriptSlide], checkpoints: list[Checkpoint]) -> None:
     """Segments are stored by slide number and the client counts slides 1..N: any other
     numbering would file each recording under the wrong block."""

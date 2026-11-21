@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS rehearsal_sessions (
     feedback_json TEXT,
     feedback_error TEXT,
     feedback_model TEXT,
-    script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL
+    script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL,
+    -- NULL: a run of the whole script. A number: a take of that one slide, on its own axis.
+    slide_n INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS rehearsal_segments (
@@ -107,6 +109,7 @@ class RehearsalSession:
     feedback_error: str | None
     feedback_model: str | None
     script_id: int | None
+    slide_n: int | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "ALTER TABLE rehearsal_sessions"
             " ADD COLUMN script_id INTEGER REFERENCES rehearsal_scripts(id) ON DELETE SET NULL"
         )
+    if "slide_n" not in cols:
+        conn.execute("ALTER TABLE rehearsal_sessions ADD COLUMN slide_n INTEGER")
 
 
 def _migrate_scripts_autoincrement(conn: sqlite3.Connection) -> None:
@@ -222,6 +227,7 @@ def _session(row: sqlite3.Row) -> RehearsalSession:
         feedback_error=row["feedback_error"],
         feedback_model=row["feedback_model"],
         script_id=row["script_id"],
+        slide_n=row["slide_n"],
     )
 
 
@@ -253,12 +259,13 @@ def create_session(
     script_path: str | None,
     language: str = "pt",
     script_id: int | None = None,
+    slide_n: int | None = None,
 ) -> int:
     cur = conn.execute(
         "INSERT INTO rehearsal_sessions"
-        " (started_at, language, pause_threshold_ms, script_json, script_path, script_id)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (_now(), language, pause_threshold_ms, script_json, script_path, script_id),
+        " (started_at, language, pause_threshold_ms, script_json, script_path, script_id,"
+        " slide_n) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (_now(), language, pause_threshold_ms, script_json, script_path, script_id, slide_n),
     )
     assert cur.lastrowid is not None
     return cur.lastrowid

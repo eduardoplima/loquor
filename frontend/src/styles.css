@@ -1508,6 +1508,24 @@ body[data-game-phase="narrating"] .game-speaker::before {
   width: auto;
   padding: 10px 32px;
 }
+.rehearsal-slide-pick {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+.rehearsal-slide-pick select {
+  max-width: 100%;
+}
+.rehearsal-slide-take {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.rehearsal-slide-take button.primary {
+  width: auto;
+  padding: 8px 20px;
+}
 .rehearsal-take {
   display: grid;
   grid-template-columns: 55fr 45fr;

@@ -121,6 +121,8 @@ interface Mock {
   slideEdits: { slide_n: number; text: string }[];
   latest: Record<number, string>; // the server's text per slide after the review's saves
   calls: string[];
+  starts: (number | null)[]; // the slide_n of each session started; null is a whole run
+  feedbackAsked: number;
 }
 
 let busyTake = false; // a take records elsewhere: the review's saves get 409
@@ -130,7 +132,7 @@ test.beforeEach(() => {
 
 async function mock(page: Page): Promise<Mock> {
   const latest = Object.fromEntries(script.slides.map((s) => [s.n, s.text]));
-  const seen: Mock = { segments: [], edits: [], slideEdits: [], latest, calls: [] };
+  const seen: Mock = { segments: [], edits: [], slideEdits: [], latest, calls: [], starts: [], feedbackAsked: 0 };
   await page.route("**/rehearsal-deck/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: deckHtml }),
   );
@@ -145,7 +147,11 @@ async function mock(page: Page): Promise<Mock> {
     if (key === "GET /api/rehearsal/script")
       return json({ ...script, slides: script.slides.map((s) => ({ ...s, text: latest[s.n] })) });
     if (key === "GET /api/rehearsal/sessions") return json([]);
-    if (key === "POST /api/rehearsal/sessions") return json({ id: 9, script }, 201);
+    if (key === "POST /api/rehearsal/sessions") {
+      const body = (request.postDataJSON() ?? {}) as { slide_n?: number };
+      seen.starts.push(body.slide_n ?? null);
+      return json({ id: 9, slide_n: body.slide_n ?? null, script }, 201);
+    }
     if (key === "POST /api/rehearsal/sessions/9/segments") {
       const body = request.postDataBuffer()?.toString("latin1") ?? "";
       const meta = body.match(/name="segment_meta"\r\n\r\n(\{[^\r]*\})/);
@@ -188,7 +194,22 @@ async function mock(page: Page): Promise<Mock> {
       return route.fulfill({ status: 200, contentType: "text/markdown", body: "# x" });
     if (key === "POST /api/rehearsal/sessions/9/finish") return json({ ok: true });
     if (key === "POST /api/rehearsal/sessions/9/abandon") return json({ ok: true });
-    if (key === "GET /api/rehearsal/sessions/9/report") return json(report);
+    if (key === "POST /api/rehearsal/sessions/9/feedback/retry") {
+      seen.feedbackAsked += 1;
+      return json({ id: 9, feedback_status: "pending" });
+    }
+    if (key === "GET /api/rehearsal/sessions/9/report") {
+      const only = seen.starts[seen.starts.length - 1] ?? null;
+      if (only === null) return json(report);
+      return json({
+        ...report,
+        slide_n: only,
+        slides: report.slides.filter((s) => s.metrics.n === only),
+        checkpoints: [],
+        feedback_status: seen.feedbackAsked ? "done" : "none",
+        feedback: seen.feedbackAsked ? report.feedback : null,
+      });
+    }
     if (/^GET \/api\/rehearsal\/sessions\/9\/segments\/\d+\/audio$/.test(key))
       return route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav() });
     return json({ detail: `unmocked ${key}` }, 404);
@@ -250,6 +271,52 @@ test("a full take: start, three slides, pause once, finish, report", async ({ pa
   ]);
   expect(seen.calls).toContain("POST /api/rehearsal/sessions/9/finish");
   expect(seen.calls).not.toContain("POST /api/rehearsal/sessions/9/edits");
+});
+
+test("a single-slide take: pick the slide, record it, repeat it, ask for feedback", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await page.locator("#rehearsal-slide-pick").selectOption("3");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S3 — Conclusão");
+
+  await page.keyboard.press("Space"); // the picker gave the focus back: Space starts
+  await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "recording");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S3 — Conclusão");
+  await expect(page.locator("#rehearsal-progress")).toContainText("S3");
+  await page.keyboard.press("ArrowRight"); // next on a single slide finishes the take
+
+  await expect(page).toHaveURL(/#rehearsal-report=9$/);
+  const reportEl = page.locator("#rehearsal-report");
+  await expect(reportEl.locator(".rehearsal-slide-take")).toContainText("Ensaio só do S3");
+  await expect(reportEl.locator("table.slides tbody tr:not(.texts)")).toHaveCount(1);
+  await expect(reportEl.locator("table.checkpoints")).toHaveCount(0);
+  expect(seen.starts).toEqual([3]);
+  expect(seen.segments.map(({ slide_n, part }) => ({ slide_n, part }))).toEqual([{ slide_n: 3, part: 1 }]);
+
+  // feedback only when asked
+  await expect(reportEl).toContainText("o parecer só vem quando pedido");
+  expect(seen.feedbackAsked).toBe(0);
+  await reportEl.locator("#rehearsal-feedback-retry").click();
+  await expect(reportEl.locator(".coverage-completa")).toBeVisible();
+  expect(seen.feedbackAsked).toBe(1);
+
+  // record again: straight into a new take of the same slide
+  await reportEl.locator(".rehearsal-record-again").click();
+  await expect(page).toHaveURL(/#rehearsal$/);
+  await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "recording");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S3 — Conclusão");
+  expect(seen.starts).toEqual([3, 3]);
+});
+
+test("the picker left on the whole script starts a whole run", async ({ page }) => {
+  const seen = await mock(page);
+  await openReady(page);
+  await expect(page.locator("#rehearsal-slide-pick")).toHaveValue("");
+  await expect(page.locator("#rehearsal-slide-pick option")).toHaveCount(4);
+  await page.keyboard.press("Space");
+  await expect(page.locator("#rehearsal")).toHaveAttribute("data-phase", "recording");
+  await expect(page.locator("#rehearsal-script-pane h2")).toHaveText("S1 — Abertura");
+  expect(seen.starts).toEqual([null]);
 });
 
 test("Esc twice finishes the take", async ({ page }) => {

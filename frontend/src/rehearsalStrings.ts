@@ -29,6 +29,10 @@ export interface RehearsalStrings {
   sessionsFailed: string;
   reportUnavailable: (detail: string, retrying: boolean) => string;
   retryFeedbackFailed: (detail: string) => string;
+  /** The slide picker on the setup screen. */
+  pickLabel: string;
+  wholeScript: string;
+  slideOption: (n: number, title: string, target: string) => string;
   reanalyzeFailed: (detail: string) => string;
   waitingMic: string;
   micDenied: string;
@@ -106,6 +110,12 @@ export interface RehearsalStrings {
   feedbackUnavailable: string;
   feedbackRetry: string;
   feedbackOff: string;
+  /** A single-slide take: its report heading, the way back into it, feedback on demand. */
+  slideTake: (n: number) => string;
+  recordAgain: (n: number) => string;
+  feedbackOnDemand: string;
+  feedbackRequest: string;
+  sessionRowSlide: (when: string, status: string, n: number, actual: string, target: string) => string;
   missed: string;
   digressions: string;
   strengths: string;
@@ -166,6 +176,9 @@ export const PT: RehearsalStrings = {
   reportUnavailable: (detail, retrying) =>
     `Relatório indisponível: ${detail}${retrying ? " (tentando de novo…)" : ""}`,
   retryFeedbackFailed: (detail) => `Não foi possível tentar de novo: ${detail}`,
+  pickLabel: "Ensaiar",
+  wholeScript: "Roteiro inteiro",
+  slideOption: (n, title, target) => `S${n} — ${title} (${target})`,
   reanalyzeFailed: (detail) => `Não foi possível reprocessar: ${detail}`,
   waitingMic: "Aguardando o microfone…",
   micDenied: "Acesso ao microfone negado. Permita o microfone no navegador e tente de novo.",
@@ -249,6 +262,12 @@ export const PT: RehearsalStrings = {
   feedbackUnavailable: "Parecer indisponível.",
   feedbackRetry: "Tentar de novo",
   feedbackOff: "Parecer desativado.",
+  slideTake: (n) => `Ensaio só do S${n}`,
+  recordAgain: (n) => `Gravar o S${n} de novo`,
+  feedbackOnDemand: "No ensaio de um slide, o parecer só vem quando pedido.",
+  feedbackRequest: "Pedir parecer",
+  sessionRowSlide: (when, status, n, actual, target) =>
+    `${when} · ${status} · só S${n} · ${actual} de ${target}`,
   missed: "Faltou:",
   digressions: "Digressões:",
   strengths: "Pontos fortes",
@@ -308,6 +327,9 @@ export const EN: RehearsalStrings = {
   reportUnavailable: (detail, retrying) =>
     `Report unavailable: ${detail}${retrying ? " (trying again…)" : ""}`,
   retryFeedbackFailed: (detail) => `Could not try again: ${detail}`,
+  pickLabel: "Rehearse",
+  wholeScript: "Whole script",
+  slideOption: (n, title, target) => `S${n} — ${title} (${target})`,
   reanalyzeFailed: (detail) => `Could not reanalyse: ${detail}`,
   waitingMic: "Waiting for the microphone…",
   micDenied: "Microphone access was denied. Allow it in the browser and try again.",
@@ -391,6 +413,12 @@ export const EN: RehearsalStrings = {
   feedbackUnavailable: "Feedback unavailable.",
   feedbackRetry: "Try again",
   feedbackOff: "Feedback is off.",
+  slideTake: (n) => `Take of S${n} only`,
+  recordAgain: (n) => `Record S${n} again`,
+  feedbackOnDemand: "A single-block take gets feedback only when asked.",
+  feedbackRequest: "Get feedback",
+  sessionRowSlide: (when, status, n, actual, target) =>
+    `${when} · ${status} · S${n} only · ${actual} of ${target}`,
   missed: "Missed:",
   digressions: "Digressions:",
   strengths: "Strengths",

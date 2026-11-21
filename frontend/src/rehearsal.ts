@@ -131,6 +131,13 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
   const sessionsEl = document.createElement("ul");
   if (legacyIds) sessionsEl.id = "rehearsal-sessions";
   sessionsEl.className = "rehearsal-sessions";
+  // What to rehearse: the whole script, or one slide alone.
+  const pickEl = document.createElement("select");
+  if (legacyIds) pickEl.id = "rehearsal-slide-pick";
+  const pickLabel = document.createElement("label");
+  pickLabel.className = "rehearsal-slide-pick";
+  pickLabel.append(`${t.pickLabel} `, pickEl);
+  startBtn.before(pickLabel);
   // The links under the summary.
   setupEl.append(summaryEl, el("download"), sessionsEl);
 
@@ -156,6 +163,9 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
   let pollTimer: number | undefined;
   let reportRun = 0; // bumped to drop a stale report fetch or poll
   let reportFailures = 0; // consecutive failed fetches of the report on screen
+  /** Set by a single-slide report's "record again": the next time the take view is ready, a
+   * take of this slide starts by itself. Survives reset(), which the way back runs. */
+  let pendingSlide: number | null = null;
 
   // Elapsed recording time: the sum of closed stretches plus the open one.
   let elapsedMs = 0;
@@ -336,6 +346,10 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
               if (run === reportRun) say(t.retryFeedbackFailed(message(error)), true);
             });
         },
+        recordAgain: (slideN) => {
+          pendingSlide = slideN;
+          location.hash = ctx.hashes.home;
+        },
         reanalyze: (segmentId) => {
           void api
             .reanalyzeSegment(id, segmentId)
@@ -349,6 +363,30 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
     );
     if (report.analysis_pending > 0 || report.feedback_status === "pending")
       pollTimer = window.setTimeout(() => void showReport(id, run), REPORT_POLL_MS);
+  }
+
+  /** The picker's options from the loaded script; keeps the choice, or takes the pending one. */
+  function renderPicker(): void {
+    const chosen = pendingSlide !== null ? String(pendingSlide) : pickEl.value;
+    pickEl.replaceChildren(new Option(t.wholeScript, ""));
+    for (const s of script?.slides ?? [])
+      pickEl.add(new Option(t.slideOption(s.n, s.title, formatClock(s.target_s)), String(s.n)));
+    pickEl.value = [...pickEl.options].some((o) => o.value === chosen) ? chosen : "";
+  }
+
+  /** The slide the picker names, or null for the whole script. */
+  function pickedSlide(): number | null {
+    return pickEl.value === "" ? null : Number(pickEl.value);
+  }
+
+  /** Runs the pending "record again", once the view is ready with the mic open. */
+  function startPending(): void {
+    if (pendingSlide === null) return;
+    const slide = pendingSlide;
+    pendingSlide = null;
+    if (state.phase !== "ready" || !script?.slides.some((s) => s.n === slide)) return;
+    pickEl.value = String(slide);
+    void start();
   }
 
   function renderSummary(): void {
@@ -390,12 +428,13 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
       loading = false;
     }
     renderSummary();
+    renderPicker();
     void refreshSessions();
     dispatch({ type: "LOADED", totalSlides: script.slides.length });
-    showSlide(1);
+    showSlide(pickedSlide() ?? 1);
     void setupDeck(run);
     say("");
-    await acquireMic(run);
+    if (await acquireMic(run)) startPending();
   }
 
   /** Opens the mic if it is not open yet. Returns false (with the reason on screen) if not. */
@@ -476,7 +515,8 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
     let created: number | null = null;
     try {
       if (!(await acquireMic(run)) || !mic) return;
-      const session = await api.createRehearsal(PAUSE_THRESHOLD_MS);
+      const only = pickedSlide();
+      const session = await api.createRehearsal(PAUSE_THRESHOLD_MS, only ?? undefined);
       created = session.id;
       if (run !== generation) {
         void api.abandonRehearsal(session.id).catch(() => {});
@@ -501,8 +541,8 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
       // Count slides from the frozen copy the server stored, not the script loaded earlier.
       dispatch({ type: "RESET" });
       dispatch({ type: "LOADED", totalSlides: session.script.slides.length });
-      dispatch({ type: "START" });
-      showSlide(1);
+      dispatch(only === null ? { type: "START" } : { type: "START", slide: only });
+      showSlide(only ?? 1);
       say(t.recording);
     } catch (error) {
       if (created !== null) void api.abandonRehearsal(created).catch(() => {});
@@ -811,6 +851,10 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
     action();
   };
   startBtn.addEventListener("click", blurred(() => void start()));
+  pickEl.addEventListener("change", () => {
+    pickEl.blur(); // Space must start the take, not reopen the list
+    if (state.phase === "ready") showSlide(pickedSlide() ?? 1);
+  });
   finishBtn.addEventListener(
     "click",
     blurred(() => {
@@ -871,6 +915,7 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
         if (busy()) return; // never interrupt a take
         // Nothing to abandon outside a take. Drops a load or mic request in flight, and the
         // way back reloads the script with the texts saved here.
+        pendingSlide = null;
         reset();
         closeReview();
         clearRehearsalReport(reportEl); // its player stops
@@ -886,6 +931,7 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
       const reportId = target;
       if (reportId !== undefined) {
         if (busy()) return; // never interrupt a take
+        pendingSlide = null;
         viewingReport = true;
         releaseMic();
         uploadText = "";
@@ -908,7 +954,10 @@ export function initRehearsal(options: RehearsalOptions = {}): RehearsalViewHand
       if (state.phase === "idle") void load();
       else if (state.phase === "ready") {
         void refreshSessions();
-        void acquireMic(generation);
+        const run = generation;
+        void acquireMic(run).then((ok) => {
+          if (ok && run === generation) startPending();
+        });
       }
     },
     hide() {

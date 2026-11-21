@@ -405,3 +405,25 @@ def test_old_edits_table_rebuild_keeps_an_orphaned_edit(tmp_path: Path) -> None:
     ).fetchall()
     assert [tuple(r) for r in rows] == [(1, 1, 99, "b")]
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_sessions_gain_the_slide_scope_column_on_an_old_database(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    conn = rdb.connect(path)
+    conn.execute("ALTER TABLE rehearsal_sessions DROP COLUMN slide_n")
+    conn.execute(
+        "INSERT INTO rehearsal_sessions (started_at, pause_threshold_ms, script_json)"
+        " VALUES ('2026-01-01T00:00:00', 250, '{}')"
+    )
+    conn.commit()
+    conn.close()
+    conn = rdb.connect(path)
+    try:
+        assert rdb.list_sessions(conn)[0].slide_n is None
+        sid = rdb.create_session(
+            conn, pause_threshold_ms=250, script_json="{}", script_path=None, slide_n=2
+        )
+        session = rdb.get_session(conn, sid)
+        assert session is not None and session.slide_n == 2
+    finally:
+        conn.close()

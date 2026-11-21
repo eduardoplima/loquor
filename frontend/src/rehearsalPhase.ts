@@ -17,12 +17,14 @@ export interface RehearsalState {
   /** Segment within the slide; a pause and resume starts the next part. */
   part: number;
   totalSlides: number;
+  /** A take of one slide alone: its NEXT finishes the take. */
+  single: boolean;
   error: string | null;
 }
 
 export type RehearsalEvent =
   | { type: "LOADED"; totalSlides: number }
-  | { type: "START" }
+  | { type: "START"; slide?: number } // with `slide`: a take of that slide alone
   | { type: "NEXT" }
   | { type: "PAUSE" }
   | { type: "RESUME" }
@@ -38,6 +40,7 @@ export const initialRehearsalState: RehearsalState = {
   slide: 0,
   part: 0,
   totalSlides: 0,
+  single: false,
   error: null,
 };
 
@@ -54,10 +57,12 @@ export function transition(state: RehearsalState, event: RehearsalEvent): Rehear
         ? { ...state, phase: "ready", totalSlides: event.totalSlides }
         : state;
     case "ready":
-      return event.type === "START" ? { ...state, phase: "recording", slide: 1, part: 1 } : state;
+      return event.type === "START"
+        ? { ...state, phase: "recording", slide: event.slide ?? 1, part: 1, single: event.slide !== undefined }
+        : state;
     case "recording":
       if (event.type === "NEXT")
-        return state.slide === state.totalSlides
+        return state.single || state.slide === state.totalSlides
           ? { ...state, phase: "finishing" }
           : { ...state, slide: state.slide + 1, part: 1 };
       if (event.type === "PAUSE") return { ...state, phase: "paused" };

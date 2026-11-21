@@ -80,4 +80,16 @@ describe("rehearsal phase machine", () => {
     expect(transition(editing, { type: "EDIT_DONE" })).toMatchObject({ phase: "paused", part: 1 });
     expect(transition(recording, { type: "EDIT" })).toBe(recording);
   });
+
+  it("a single-slide take starts on that slide and its next finishes", () => {
+    const ready = transition(initialRehearsalState, { type: "LOADED", totalSlides: 3 });
+    const take = transition(ready, { type: "START", slide: 2 });
+    expect(take).toMatchObject({ phase: "recording", slide: 2, part: 1, single: true });
+    expect(transition(take, { type: "NEXT" })).toMatchObject({ phase: "finishing", slide: 2 });
+    const resumed = run([{ type: "PAUSE" }, { type: "RESUME" }], take);
+    expect(resumed).toMatchObject({ phase: "recording", slide: 2, part: 2, single: true });
+    // a whole run is not single, and RESET forgets the scope
+    expect(recording.single).toBe(false);
+    expect(transition(take, { type: "RESET" }).single).toBe(false);
+  });
 });

@@ -457,3 +457,86 @@ def test_segment_audio_not_found_cases(tmp_path: Path) -> None:
         gone = client.get(f"/api/rehearsal/sessions/{sid}/segments/{seg}/audio")
         assert gone.status_code == 404
         assert "não encontrado" in gone.json()["detail"]
+
+
+# --- single-slide takes --------------------------------------------------------------------
+
+
+class RecordingFeedback(FakeFeedback):
+    def __init__(self) -> None:
+        self.requests: list[FeedbackRequest] = []
+
+    def assess(self, request: FeedbackRequest) -> Feedback:
+        self.requests.append(request)
+        return super().assess(request)
+
+
+def test_single_slide_take_reports_only_that_slide(tmp_path: Path) -> None:
+    feedback = RecordingFeedback()
+    with make_client(tmp_path, feedback=feedback) as client:
+        full = client.get("/api/rehearsal/script").json()
+        created = client.post("/api/rehearsal/sessions", json={"slide_n": 3})
+        assert created.status_code == 201
+        assert created.json()["slide_n"] == 3
+        # the client still gets the whole script: it indexes slides by number
+        assert len(created.json()["script"]["slides"]) == 4
+        sid = created.json()["id"]
+        assert post_segment(client, sid, 3).status_code == 201
+        other = post_segment(client, sid, 2)
+        assert other.status_code == 409  # a single-slide take holds no other slide
+        assert client.post(f"/api/rehearsal/sessions/{sid}/finish").status_code == 200
+
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+        target = full["slides"][2]["target_s"]
+        assert report["slide_n"] == 3
+        assert [s["metrics"]["n"] for s in report["slides"]] == [3]
+        assert report["checkpoints"] == []
+        assert report["totals"]["target_s"] == target
+        assert report["totals"]["words_scripted"] == full["slides"][2]["word_count"]
+        # feedback is on demand: nothing was asked at finish
+        assert report["feedback_status"] == "none"
+        assert feedback.requests == []
+
+        row = next(r for r in client.get("/api/rehearsal/sessions").json() if r["id"] == sid)
+        assert row["slide_n"] == 3
+        assert row["total_target_s"] == target
+        assert row["slides_recorded"] == 1
+
+
+def test_single_slide_feedback_is_requested_on_demand_for_that_slide(tmp_path: Path) -> None:
+    feedback = RecordingFeedback()
+    with make_client(tmp_path, feedback=feedback) as client:
+        sid = client.post("/api/rehearsal/sessions", json={"slide_n": 2}).json()["id"]
+        post_segment(client, sid, 2)
+        # not before the take is finished
+        assert client.post(f"/api/rehearsal/sessions/{sid}/feedback/retry").status_code == 409
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        assert client.post(f"/api/rehearsal/sessions/{sid}/feedback/retry").status_code == 200
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+        assert report["feedback_status"] == "done"
+        assert [[s.n for s in r.slides] for r in feedback.requests] == [[2]]
+        # once given, it is not asked again
+        assert client.post(f"/api/rehearsal/sessions/{sid}/feedback/retry").status_code == 409
+
+
+def test_full_take_is_unchanged_by_the_slide_scope(tmp_path: Path) -> None:
+    feedback = RecordingFeedback()
+    with make_client(tmp_path, feedback=feedback) as client:
+        created = client.post("/api/rehearsal/sessions", json={})
+        sid = created.json()["id"]
+        assert created.json()["slide_n"] is None
+        post_segment(client, sid, 1)
+        client.post(f"/api/rehearsal/sessions/{sid}/finish")
+        report = client.get(f"/api/rehearsal/sessions/{sid}/report").json()
+        assert report["slide_n"] is None
+        assert len(report["slides"]) == 4
+        assert len(feedback.requests) == 1  # asked at finish, as before
+        row = client.get("/api/rehearsal/sessions").json()[0]
+        assert row["slide_n"] is None
+
+
+def test_single_slide_start_rejects_a_slide_outside_the_script(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        assert client.post("/api/rehearsal/sessions", json={"slide_n": 9}).status_code == 409
+        assert client.post("/api/rehearsal/sessions", json={"slide_n": 0}).status_code == 422
+        assert client.get("/api/rehearsal/sessions").json() == []

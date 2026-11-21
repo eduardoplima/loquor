@@ -36,6 +36,7 @@ RehearsalConn = Annotated[sqlite3.Connection, Depends(_rehearsal_conn)]
 
 class SessionStart(BaseModel):
     pause_threshold_ms: int = Field(default=DEFAULT_PAUSE_THRESHOLD_MS, ge=1)
+    slide_n: int | None = Field(default=None, ge=1)  # a take of this one slide
 
 
 class SegmentMeta(BaseModel):
@@ -136,12 +137,16 @@ def build_router(
     @router.post("/sessions", status_code=201)
     def start_session(body: SessionStart, conn: Conn) -> dict[str, Any]:
         try:
-            session_id = service.start(conn, body.pause_threshold_ms)
-        except ScriptUnavailable as error:
+            session_id = service.start(conn, body.pause_threshold_ms, body.slide_n)
+        except _ERRORS as error:
             raise _http(error) from error
         session = db.get_session(conn, session_id)
         assert session is not None
-        return {"id": session_id, "script": asdict(script_from_json(session.script_json))}
+        return {
+            "id": session_id,
+            "slide_n": session.slide_n,
+            "script": asdict(script_from_json(session.script_json)),
+        }
 
     @router.post("/sessions/{session_id}/segments", status_code=201)
     def submit_segment(

@@ -129,6 +129,8 @@ export interface RehearsalReport {
   feedback: RehearsalFeedback | null;
   feedback_error: string | null;
   feedback_model: string | null;
+  /** A single-slide take: slides, totals and feedback cover this slide alone. */
+  slide_n?: number | null;
 }
 
 export interface RehearsalSummary {
@@ -139,6 +141,8 @@ export interface RehearsalSummary {
   total_actual_s: number;
   total_target_s: number;
   slides_recorded: number;
+  /** A single-slide take; its clocks are that slide's. */
+  slide_n?: number | null;
 }
 
 export interface SegmentReceipt {
@@ -253,7 +257,11 @@ export interface RehearsalApi {
   isAlreadyFinished(status: number, detail: string | undefined): boolean;
   isSameText(status: number, detail: string | undefined): boolean;
   getScript(): Promise<Script>;
-  createRehearsal(pauseThresholdMs?: number): Promise<{ id: number; script: Script }>;
+  /** With `slideN`, a take of that one slide; the script returned is still the whole one. */
+  createRehearsal(
+    pauseThresholdMs?: number,
+    slideN?: number,
+  ): Promise<{ id: number; slide_n?: number | null; script: Script }>;
   /** Uploads one part. Parts are numbered by the client, so a retry that arrives after a later
    * part keeps its place. Resolves to null when the server already had this part. */
   uploadSegment(
@@ -300,8 +308,11 @@ export function createRehearsalApi(base: string, messages: BackendMessages): Reh
       return parse(await fetch(`${base}/script`));
     },
 
-    async createRehearsal(pauseThresholdMs) {
-      const body = pauseThresholdMs === undefined ? {} : { pause_threshold_ms: pauseThresholdMs };
+    async createRehearsal(pauseThresholdMs, slideN) {
+      const body = {
+        ...(pauseThresholdMs === undefined ? {} : { pause_threshold_ms: pauseThresholdMs }),
+        ...(slideN === undefined ? {} : { slide_n: slideN }),
+      };
       return parse(await fetch(`${base}/sessions`, post(body)));
     },
 

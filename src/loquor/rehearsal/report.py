@@ -27,8 +27,8 @@ from loquor.rehearsal.metrics import (
     totals,
 )
 from loquor.rehearsal.profile import PORTUGUESE, RehearsalProfile
-from loquor.rehearsal.script import script_from_json
-from loquor.rehearsal.service import session_final_script
+from loquor.rehearsal.script import only_slide, script_from_json
+from loquor.rehearsal.service import session_scope_script
 
 # A slide with no segment at all has nothing to analyse: "none", not "done".
 SlideStatus = AnalysisStatus | Literal["none"]
@@ -80,6 +80,8 @@ class RehearsalReport:
     feedback: dict[str, Any] | None
     feedback_error: str | None
     feedback_model: str | None
+    # A single-slide take: `slides`, `totals` and the feedback cover this slide alone.
+    slide_n: int | None = None
 
 
 def _slide_status(segs: list[Segment]) -> AnalysisStatus:
@@ -98,7 +100,7 @@ def build_report(
     profile: RehearsalProfile = PORTUGUESE,
 ) -> RehearsalReport:
     before = {s.n: s.text for s in script_from_json(session.script_json).slides}
-    script = session_final_script(session, list(edits))
+    script = session_scope_script(session, list(edits))
     ordered_edits = sorted(edits, key=lambda e: e.id)
     slide_reports: list[SlideReport] = []
     all_words: list[str] = []
@@ -160,6 +162,7 @@ def build_report(
         feedback=json.loads(session.feedback_json) if session.feedback_json else None,
         feedback_error=session.feedback_error,
         feedback_model=session.feedback_model,
+        slide_n=session.slide_n,
     )
 
 
@@ -169,6 +172,8 @@ def report_json(report: RehearsalReport) -> dict[str, Any]:
 
 def session_summary(session: RehearsalSession, segments: list[Segment]) -> dict[str, Any]:
     script = script_from_json(session.script_json)
+    if session.slide_n is not None:
+        script = only_slide(script, session.slide_n)
     return {
         "id": session.id,
         "started_at": session.started_at,
@@ -177,4 +182,5 @@ def session_summary(session: RehearsalSession, segments: list[Segment]) -> dict[
         "total_actual_s": sum(s.duration_ms for s in segments) / 1000,
         "total_target_s": script.total_target_s,
         "slides_recorded": len({s.slide_n for s in segments}),
+        "slide_n": session.slide_n,
     }

@@ -1,58 +1,74 @@
 import io
-import shutil
 import wave
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
+from fakes import FakeSynthesizer
 from fastapi.testclient import TestClient
 
 from loquor.app import create_app
-from loquor.pronunciation.playback import pronounce_word
+from loquor.pronunciation.playback import reference_audio
 
 
 @pytest.mark.parametrize("word", ["", "two words", "m-", "--help", "a" * 101, "<script>"])
-def test_reject_invalid_word(word: str) -> None:
+def test_reject_invalid_word(word: str, tmp_path: Path) -> None:
+    tts = FakeSynthesizer()
     with pytest.raises(ValueError):
-        pronounce_word(word, "fr")
+        reference_audio(tts, word, "fr", tmp_path)
+    assert tts.calls == []
 
 
-def test_reference_api_passes_whole_contraction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    synthesize = Mock(return_value=b"RIFFtest")
-    monkeypatch.setattr("loquor.pronunciation.playback.pronounce_word", synthesize)
-    with TestClient(create_app(tmp_path)) as client:
+def test_reference_api_speaks_the_word_in_the_narrator_voice(tmp_path: Path) -> None:
+    tts = FakeSynthesizer()
+    with TestClient(create_app(tmp_path, synthesizer=tts)) as client:
         response = client.get("/api/pronunciation/reference",
                               params={"word": "m’entendez", "language": "fr"})
         assert response.status_code == 200
         assert response.headers["content-type"] == "audio/wav"
-        synthesize.assert_called_once_with("m’entendez", "fr")
+        with wave.open(io.BytesIO(response.content), "rb") as audio:
+            assert audio.getnframes() > 0
+        # the same voice slot as the JURIX sentence model, whole contraction in one call
+        assert tts.calls == [("m'entendez", "narrator", "fr")]
         assert client.get("/api/pronunciation/reference",
                           params={"word": "hello", "language": "invalid"}).status_code == 422
+        assert client.get("/api/pronunciation/reference",
+                          params={"word": "two words"}).status_code == 422
 
 
-def test_missing_voice_dependency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("loquor.pronunciation.playback.shutil.which", lambda _: None)
-    with TestClient(create_app(tmp_path)) as client:
+def test_reference_audio_is_cached_per_word_language_and_voice(tmp_path: Path) -> None:
+    tts = FakeSynthesizer()
+    first = reference_audio(tts, "Threshold", "en", tmp_path)
+    assert reference_audio(tts, "Threshold", "en", tmp_path) == first
+    assert len(tts.calls) == 1
+    reference_audio(tts, "threshold", "en", tmp_path)  # case can change the reading
+    reference_audio(tts, "Threshold", "fr", tmp_path)
+    assert len(tts.calls) == 3
+    tts.engine = "other-tts"  # a new engine never serves the old engine's audio
+    reference_audio(tts, "Threshold", "en", tmp_path)
+    assert len(tts.calls) == 4
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_missing_voice_is_503_with_the_reason(tmp_path: Path) -> None:
+    class Unavailable(FakeSynthesizer):
+        def unavailable_reason(self) -> str | None:
+            return "no voices here"
+
+    with TestClient(create_app(tmp_path, synthesizer=Unavailable())) as client:
         response = client.get("/api/pronunciation/reference",
                               params={"word": "bonjour", "language": "fr"})
         assert response.status_code == 503
-        assert "espeak-ng" in response.json()["detail"]
+        assert response.json()["detail"] == "no voices here"
 
 
-@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="eSpeak NG not installed")
-@pytest.mark.parametrize(("word", "language"), [("m’entendez", "fr"), ("hello", "en")])
-def test_real_voice_generates_playable_wav(word: str, language: str) -> None:
-    from typing import cast
-
-    from loquor.models import Language
-
-    data = pronounce_word(word, cast(Language, language))
-    with wave.open(io.BytesIO(data), "rb") as audio:
-        assert audio.getnframes() > 1000
-        assert audio.getnchannels() == 1
-        assert audio.getsampwidth() == 2
+def test_failed_synthesis_is_503_and_caches_nothing(tmp_path: Path) -> None:
+    tts = FakeSynthesizer()
+    tts.fail = True
+    with TestClient(create_app(tmp_path, synthesizer=tts)) as client:
+        params = {"word": "bonjour", "language": "fr"}
+        assert client.get("/api/pronunciation/reference", params=params).status_code == 503
+        tts.fail = False
+        assert client.get("/api/pronunciation/reference", params=params).status_code == 200
 
 
 def test_clip_samples_and_bounds(tmp_path: Path) -> None:

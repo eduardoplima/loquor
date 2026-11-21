@@ -174,7 +174,7 @@ const french: Record<string, string> = {
   "similarity": "similarité",
   "target": "cible",
   "error probability": "probabilité d’erreur",
-  "Compare the eSpeak NG model with your voice. Clip boundaries are approximate.": "Comparez le modèle eSpeak NG à votre voix. Les limites des extraits sont approximatives.",
+  "Compare the model voice with your own. Clip boundaries are approximate.": "Comparez la voix modèle à la vôtre. Les limites des extraits sont approximatives.",
   "No usable phoneme sequence.": "Aucune séquence de phonèmes exploitable.",
   "The recognized phones differ too much for a reliable word comparison.": "Les phonèmes reconnus diffèrent trop pour une comparaison fiable des mots.",
   "No recognized phones aligned to this word.": "Aucun phonème reconnu n’est aligné sur ce mot.",

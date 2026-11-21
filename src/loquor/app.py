@@ -19,7 +19,7 @@ from loquor.game.gm import GameMaster, NoGameMaster
 from loquor.game.routes import build_router
 from loquor.game.scenarios import seed_scenarios
 from loquor.game.service import GameService
-from loquor.game.tts import EspeakSynthesizer, SpeechSynthesizer
+from loquor.game.tts import EspeakSynthesizer, SpeechSynthesizer, TTSUnavailable
 from loquor.ingest import ingest_recording
 from loquor.jurix import db as jurix_db
 from loquor.jurix.rehearsal import build_rehearsals as build_jurix_rehearsals
@@ -198,6 +198,7 @@ def create_app(
     recordings_dir.mkdir(exist_ok=True)
     speech_dir = data_dir / "speech"  # synthesised game lines, cached per segment
     speech_dir.mkdir(exist_ok=True)
+    word_speech_dir = data_dir / "word-speech"  # single-word reference audio, cached
 
     queue = analysis_queue if analysis_queue is not None else ThreadAnalysisQueue()
     # Its own worker: voicing the rest of a reply must not wait behind turn analysis.
@@ -575,13 +576,13 @@ def create_app(
 
     @app.get("/api/pronunciation/reference")
     def word_reference(word: str, language: Language = "en") -> Response:
-        from loquor.pronunciation.playback import pronounce_word
+        from loquor.pronunciation.playback import reference_audio
 
         try:
-            audio = pronounce_word(word, language)
+            audio = reference_audio(get_synthesizer(), word, language, word_speech_dir)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except RuntimeError as exc:
+        except (TTSUnavailable, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return Response(audio, media_type="audio/wav")
 

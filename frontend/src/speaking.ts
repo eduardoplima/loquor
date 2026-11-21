@@ -174,6 +174,6 @@ export function renderPronunciation(
       return `<div class="pronunciation-word ${cls}"><strong>${escapeHtml(word.word)}</strong>${listen}<b>${score}</b><small>${evidence}${word.reason ? `<br>${escapeHtml(t(word.reason))}` : ""}</small></div>`;
     })
     .join("");
-  container.innerHTML = `<p class="pronunciation-caveat">${escapeHtml(t(result.caveat))}</p><p class="pronunciation-caveat">${french ? "Comparez le modèle eSpeak NG à votre voix. Les limites des extraits sont approximatives." : "Compare the eSpeak NG model with your voice. Clip boundaries are approximate."}</p><p class="word-playback-status" role="status"></p><div class="pronunciation-words">${rows}</div><p class="pronunciation-model">${escapeHtml(result.model_version)} · ${t("target")} ${escapeHtml(result.target_accent)}</p>`;
+  container.innerHTML = `<p class="pronunciation-caveat">${escapeHtml(t(result.caveat))}</p><p class="pronunciation-caveat">${french ? "Comparez la voix modèle à la vôtre. Les limites des extraits sont approximatives." : "Compare the model voice with your own. Clip boundaries are approximate."}</p><p class="word-playback-status" role="status"></p><div class="pronunciation-words">${rows}</div><p class="pronunciation-model">${escapeHtml(result.model_version)} · ${t("target")} ${escapeHtml(result.target_accent)}</p>`;
   bindWordPlayback(container, french, result.target_accent.startsWith("fr") ? "fr" : "en");
 }
